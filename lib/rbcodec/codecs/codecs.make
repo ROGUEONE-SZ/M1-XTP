@@ -60,11 +60,6 @@ include $(RBCODECLIB_DIR)/codecs/libspc/libspc.make
 include $(RBCODECLIB_DIR)/codecs/libspeex/libspeex.make
 include $(RBCODECLIB_DIR)/codecs/libtremor/libtremor.make
 include $(RBCODECLIB_DIR)/codecs/libwavpack/libwavpack.make
-include $(RBCODECLIB_DIR)/codecs/libwma/libwma.make
-include $(RBCODECLIB_DIR)/codecs/libwmapro/libwmapro.make
-include $(RBCODECLIB_DIR)/codecs/libcook/libcook.make
-include $(RBCODECLIB_DIR)/codecs/librm/librm.make
-include $(RBCODECLIB_DIR)/codecs/libatrac/libatrac.make
 include $(RBCODECLIB_DIR)/codecs/libpcm/libpcm.make
 include $(RBCODECLIB_DIR)/codecs/libtta/libtta.make
 include $(RBCODECLIB_DIR)/codecs/libgme/libay.make
@@ -82,7 +77,6 @@ endif
 
 ifeq ($(shell expr $(GCCNUM) \> 600),1)
 $(MUSEPACKLIB): CODECFLAGS += -Wno-shift-negative-value
-$(WMALIB): CODECFLAGS += -Wno-shift-negative-value
 endif
 
 # set CODECFLAGS per codec lib, since gcc takes the last -Ox and the last
@@ -100,7 +94,6 @@ ifeq ($(ARCH),arch_arm)
 #  $(TREMORLIB) : CODECFLAGS += -O3
 ifeq ($(ARCH_VERSION),4)
   $(MUSEPACKLIB) : CODECFLAGS += -O1
-  $(ATRACLIB) : CODECFLAGS += -O1
 else # armv5+
   # defaults for everything else for now
 endif # [ARM] ARCH_VERSION
@@ -142,15 +135,8 @@ $(CODECDIR)/aac.codec : $(CODECDIR)/libfaad.a $(CODECDIR)/libm4a.a
 $(CODECDIR)/shorten.codec : $(CODECDIR)/libffmpegFLAC.a
 $(CODECDIR)/ape-pre.map : $(CODECDIR)/libdemac-pre.a
 $(CODECDIR)/ape.codec : $(CODECDIR)/libdemac.a
-$(CODECDIR)/wma.codec : $(CODECDIR)/libwma.a $(CODECDIR)/libasf.a
-$(CODECDIR)/wmapro.codec : $(CODECDIR)/libwmapro.a $(CODECDIR)/libasf.a
 $(CODECDIR)/wavpack_enc.codec: $(CODECDIR)/libwavpack.a
 $(CODECDIR)/asap.codec : $(CODECDIR)/libasap.a
-$(CODECDIR)/cook.codec : $(CODECDIR)/libcook.a $(CODECDIR)/librm.a
-$(CODECDIR)/raac.codec : $(CODECDIR)/libfaad.a $(CODECDIR)/librm.a
-$(CODECDIR)/a52_rm.codec : $(CODECDIR)/liba52.a $(CODECDIR)/librm.a
-$(CODECDIR)/atrac3_rm.codec : $(CODECDIR)/libatrac.a $(CODECDIR)/librm.a
-$(CODECDIR)/atrac3_oma.codec : $(CODECDIR)/libatrac.a
 $(CODECDIR)/aiff.codec : $(CODECDIR)/libpcm.a
 $(CODECDIR)/wav.codec : $(CODECDIR)/libpcm.a
 $(CODECDIR)/smaf.codec : $(CODECDIR)/libpcm.a

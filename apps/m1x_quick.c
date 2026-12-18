@@ -406,7 +406,7 @@ BOOLOPT(battpct, m1x_batt_pct)
 static const char * const offon[] = { "Off", "On" };
 static int motion_get(void) { return global_settings.m1x_reduce_motion ? 1 : 0; }
 static void motion_set(int i) { global_settings.m1x_reduce_motion = (i == 1); }
-static const char * const npopen_l[] = { "Last View Used", "Album Art", "DJ Droid" };
+static const char * const npopen_l[] = { "Last View Used", "Album Art", "DJ M1X" };
 static int npopen_get(void) { return global_settings.m1x_np_open; }
 static void npopen_set(int i) { global_settings.m1x_np_open = i; }
 static const int scroll_v[] = { 4, 9, 14 };
@@ -459,7 +459,7 @@ static const struct m1x_opt opt_playback[] = {
 static const struct m1x_opt opt_sound[] = {
     OPT("Crossfeed", cf_l, cf),
     OPT("Channels", ch_l, ch),
-    OPT("Droid Chirp", onoff, chirp),
+    OPT("M1X Chirp", onoff, chirp),
 };
 static const struct m1x_opt opt_display[] = {
     OPT("Clock", clock_l, clock),

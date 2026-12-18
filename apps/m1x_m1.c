@@ -457,7 +457,7 @@ void m1x_m1_tour(void)
     d->set_background(global_settings.bg_color);
     d->clear_display();
     static const int poses[3] = { M1_HAPPY, M1_SAD, M1_OPEN };
-    static const char *const names[3] = { "Droid wins", "You win", "A tie" };
+    static const char *const names[3] = { "M1X wins", "You win", "A tie" };
     for (int i = 0; i < 3; i++)
     {
         m1x_m1_draw_simple(55 + i * 105, 70, 90, poses[i], 0);

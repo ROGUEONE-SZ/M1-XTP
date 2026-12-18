@@ -45,7 +45,7 @@ static int tally(const char *who)
 
 static void detail(char *buf, int n)
 {
-    rb->snprintf(buf, n, "Me %d, Droid %d, Ties %d", tally("me"), tally("droid"), tally("ties"));
+    rb->snprintf(buf, n, "Me %d, M1X %d, Ties %d", tally("me"), tally("droid"), tally("ties"));
 }
 
 /* 1, 2, 3 for a tie, 0 still playing; *line gets the winning line */
@@ -194,7 +194,7 @@ static void draw(int mood, const char *status, bool show_cursor)
     rb->lcd_set_foreground(rg.fg);
     rg_text_centre(PANEL_CX, 86, status);
     char s[24];
-    const char *who[3] = { "me", "droid", "ties" }, *name[3] = { "Me", "Droid", "Ties" };
+    const char *who[3] = { "me", "droid", "ties" }, *name[3] = { "Me", "M1X", "Ties" };
     for (int i = 0; i < 3; i++)
     {
         int y = 130 + i * (th + 8);
@@ -225,7 +225,7 @@ static void record(int result)
 static void end_screen(int w)
 {
     int mood = w == 2 ? RG_MOOD_HAPPY : w == 1 ? RG_MOOD_DIM : RG_MOOD_FLAT;
-    draw(mood, w == 1 ? "You win" : w == 2 ? "Droid wins" : "A tie", false);
+    draw(mood, w == 1 ? "You win" : w == 2 ? "M1X wins" : "A tie", false);
 }
 
 /* returns the result 1, 2, 3, or -1 quit, -2 USB */
@@ -346,8 +346,8 @@ enum plugin_status plugin_start(const void *parameter)
             if (w == -2) { usb = true; break; }
             if (w == -1) break;
             char d[64];
-            rb->snprintf(d, sizeof d, "%s Me %d, Droid %d, Ties %d.",
-                         w == 1 ? "You win!" : w == 2 ? "The droid wins." : "A tie.",
+            rb->snprintf(d, sizeof d, "%s Me %d, M1X %d, Ties %d.",
+                         w == 1 ? "You win!" : w == 2 ? "M1X wins." : "A tie.",
                          tally("me"), tally("droid"), tally("ties"));
             again = rg_play_again(d, &usb);
         }

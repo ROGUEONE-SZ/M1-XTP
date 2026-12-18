@@ -125,10 +125,10 @@ const struct afmt_entry audio_formats[AFMT_NUM_CODECS] =
         AFMT_ENTRY("APE",   "ape",  "N/A",       get_monkeys_metadata,"ape\0mac\0"),
     /* WMA (WMAV1/V2 in ASF) */
     [AFMT_WMA] =
-        AFMT_ENTRY("WMA",   "wma",  "N/A",       get_asf_metadata,"wma\0wmv\0asf\0"),
+        AFMT_ENTRY("WMA",   NULL,   "N/A",       NULL,            "\0") /* M1-XTP: not supported */,
     /* WMA Professional in ASF */
     [AFMT_WMAPRO] =
-        AFMT_ENTRY("WMAPro","wmapro","N/A",      NULL,            "wma\0wmv\0asf\0"),
+        AFMT_ENTRY("WMAPro",NULL,    "N/A",      NULL,            "\0") /* M1-XTP: not supported */,
     /* Amiga MOD File */
     [AFMT_MOD] =
         AFMT_ENTRY("MOD",   "mod",  "N/A",       get_mod_metadata,   "mod\0"),
@@ -137,16 +137,16 @@ const struct afmt_entry audio_formats[AFMT_NUM_CODECS] =
         AFMT_ENTRY("SAP",   "asap", "N/A",       get_asap_metadata,  "sap\0"),
     /* Cook in RM/RA */
     [AFMT_RM_COOK] =
-        AFMT_ENTRY("Cook",  "cook", "N/A",       get_rm_metadata,"rm\0ra\0rmvb\0"),
+        AFMT_ENTRY("Cook",  NULL,   "N/A",       NULL,           "\0") /* M1-XTP: not supported */,
     /* AAC in RM/RA */
     [AFMT_RM_AAC] =
-        AFMT_ENTRY("RAAC",  "raac", "N/A",       NULL,           "rm\0ra\0rmvb\0"),
+        AFMT_ENTRY("RAAC",  NULL,   "N/A",       NULL,           "\0") /* M1-XTP: not supported */,
     /* AC3 in RM/RA */
     [AFMT_RM_AC3] =
-        AFMT_ENTRY("AC3", "a52_rm", "N/A",       NULL,           "rm\0ra\0rmvb\0"),
+        AFMT_ENTRY("AC3",   NULL,   "N/A",       NULL,           "\0") /* M1-XTP: not supported */,
     /* ATRAC3 in RM/RA */
     [AFMT_RM_ATRAC3] =
-        AFMT_ENTRY("ATRAC3","atrac3_rm","N/A",   NULL,           "rm\0ra\0rmvb\0"),
+        AFMT_ENTRY("ATRAC3",NULL,       "N/A",   NULL,           "\0") /* M1-XTP: not supported */,
     /* Atari CMC File */
     [AFMT_CMC] =
         AFMT_ENTRY("CMC",   "asap", "N/A",       get_other_asap_metadata,"cmc\0"),
@@ -185,7 +185,7 @@ const struct afmt_entry audio_formats[AFMT_NUM_CODECS] =
         AFMT_ENTRY("TM2",   "asap", "N/A",       get_other_asap_metadata,"tm2\0"),
     /* Atrac3 in Sony OMA Container */
     [AFMT_OMA_ATRAC3] =
-        AFMT_ENTRY("ATRAC3","atrac3_oma","N/A",  get_oma_metadata,   "oma\0aa3\0"),
+        AFMT_ENTRY("ATRAC3",NULL,        "N/A",  NULL,               "\0") /* M1-XTP: not supported */,
     /* SMAF (Synthetic music Mobile Application Format) */
     [AFMT_SMAF] =
         AFMT_ENTRY("SMAF",  "smaf", "N/A",       get_smaf_metadata,  "mmf\0"),
@@ -203,7 +203,7 @@ const struct afmt_entry audio_formats[AFMT_NUM_CODECS] =
         AFMT_ENTRY("TTA",   "tta",  "N/A",       get_tta_metadata,   "tta\0"),
     /* WMA Voice in ASF */
     [AFMT_WMAVOICE] =
-        AFMT_ENTRY("WMAVoice","wmavoice","N/A",  NULL,               "wma\0wmv\0"),
+        AFMT_ENTRY("WMAVoice",NULL,      "N/A",  NULL,               "\0") /* M1-XTP: not supported */,
     /* Musepack SV8 */
     [AFMT_MPC_SV8] =
         AFMT_ENTRY("MPCv8", "mpc",  "N/A",       get_musepack_metadata,"mpc\0"),

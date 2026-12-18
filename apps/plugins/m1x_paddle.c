@@ -75,7 +75,7 @@ static void draw(void)
     rb->snprintf(s, sizeof s, "Me %d", me_pts);
     rb->lcd_putsxy(10, 12, s);
     rb->lcd_set_foreground(rg.fg);
-    rb->snprintf(s, sizeof s, "%d Droid", droid_pts);
+    rb->snprintf(s, sizeof s, "%d M1X", droid_pts);
     int w;
     rb->lcd_getstringsize(s, &w, NULL);
     rb->lcd_putsxy(LCD_WIDTH - w - 10, 12, s);
@@ -226,7 +226,7 @@ static int play(void)
                 draw();
                 if (me_pts >= WIN || droid_pts >= WIN)
                     return me_pts >= WIN ? 1 : 0;
-                message(mine ? "Point to you" : "Point to the droid");
+                message(mine ? "Point to you" : "Point to M1X");
                 rb->sleep(HZ * 3 / 4);
                 serve(mine ? -1 : 1);
                 rg_wheel();
@@ -269,7 +269,7 @@ enum plugin_status plugin_start(const void *parameter)
                 rg_save();
             }
             bool best = rg_submit(GAME, sl, longest);
-            rb->snprintf(d, sizeof d, "%s %d to %d.%s", r == 1 ? "You won" : "The droid won",
+            rb->snprintf(d, sizeof d, "%s %d to %d.%s", r == 1 ? "You won" : "M1X won",
                          r == 1 ? me_pts : droid_pts, r == 1 ? droid_pts : me_pts,
                          best ? " Longest rally yet!" : "");
             again = rg_play_again(d, &usb);

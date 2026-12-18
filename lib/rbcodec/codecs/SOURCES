@@ -1,4 +1,5 @@
 /* decoders */
+/* M1-XTP: no WMA, WMA Pro, RealAudio (Cook, RAAC, AC3-in-RM) or ATRAC decoders (patent-encumbered formats) */
 
 opus.c
 vorbis.c
@@ -10,13 +11,7 @@ wavpack.c
 #ifndef RB_PROFILE
 alac.c
 #endif
-cook.c
-raac.c
-a52_rm.c
-atrac3_rm.c
-atrac3_oma.c
 mpc.c
-wma.c
 ape.c
 asap.c
 aac.c
@@ -31,7 +26,6 @@ au.c
 vox.c
 wav64.c
 tta.c
-wmapro.c
 ay.c
 #ifdef HAVE_FPU
 vtx.c
