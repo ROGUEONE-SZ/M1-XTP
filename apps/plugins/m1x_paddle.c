@@ -1,5 +1,5 @@
 /***************************************************************************
- * M1-XTP Pong: Rockbox's pong against the droid. The wheel moves my paddle
+ * M1-XTP Paddle (from Rockbox's pong plugin, GPL): against the droid. The wheel moves my paddle
  * (left); the droid plays the right one and watches the ball from the top.
  * First to 7.
  *
@@ -16,7 +16,7 @@
 #include "lib/m1x_game.h"
 #include "lib/helper.h"
 
-#define GAME "pong"
+#define GAME "paddle"
 #define TOP 46                    /* the score bar and the droid */
 #define PW 6
 #define PH 40
@@ -244,7 +244,7 @@ enum plugin_status plugin_start(const void *parameter)
     (void)parameter;
     rg_init();
     bool usb = false;
-    while (!usb && rg_start_card("Pong", GAME, opts, 2, detail, &usb))
+    while (!usb && rg_start_card("Paddle", GAME, opts, 2, detail, &usb))
     {
         bool again = true;
         while (again && !usb)

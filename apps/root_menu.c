@@ -677,8 +677,8 @@ static int games_callback(int action, const struct menu_item_ex *this_item,
 }
 MENUITEM_FUNCTION_W_PARAM(game_snake, 0, "Snake", m1x_run_plugin,
                           PLUGIN_GAMES_DIR "/m1x_snake.rock", NULL, Icon_NOICON);
-MENUITEM_FUNCTION_W_PARAM(game_pong, 0, "Pong", m1x_run_plugin,
-                          PLUGIN_GAMES_DIR "/m1x_pong.rock", NULL, Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(game_paddle, 0, "Paddle", m1x_run_plugin,
+                          PLUGIN_GAMES_DIR "/m1x_paddle.rock", NULL, Icon_NOICON);
 MENUITEM_FUNCTION_W_PARAM(game_ttt, 0, "Tic-Tac-Toe", m1x_run_plugin,
                           PLUGIN_GAMES_DIR "/m1x_ttt.rock", NULL, Icon_NOICON);
 MENUITEM_FUNCTION_W_PARAM(game_tune, 0, "Name That Tune", m1x_run_plugin,
@@ -686,7 +686,7 @@ MENUITEM_FUNCTION_W_PARAM(game_tune, 0, "Name That Tune", m1x_run_plugin,
 MENUITEM_FUNCTION_W_PARAM(game_brick, 0, "Brick", m1x_run_plugin,
                           PLUGIN_GAMES_DIR "/m1x_brick.rock", NULL, Icon_NOICON);
 MAKE_MENU(games_menu, "Games", games_callback, Icon_NOICON,
-          &game_snake, &game_pong, &game_ttt, &game_tune, &game_brick);
+          &game_snake, &game_paddle, &game_ttt, &game_tune, &game_brick);
 #if !defined(SIMULATOR) && (CONFIG_BATTERY_MEASURE != 0)
 /* M1-XTP: Rockbox's battery logger (battery_bench), for measuring how long a
  * battery plays: logs level and voltage every minute to /battery_bench.txt

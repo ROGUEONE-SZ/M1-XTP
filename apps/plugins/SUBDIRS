@@ -10,16 +10,13 @@ clock
 
 /* color horizontal-stride LCDs */
 #if defined(HAVE_LCD_COLOR) && (LCD_STRIDEFORMAT == HORIZONTAL_STRIDE)
-xworld
 
 /* for duke3d, wolf3d and quake */
 #if defined(HAVE_LCD_COLOR) && (LCD_STRIDEFORMAT == HORIZONTAL_STRIDE) && !defined(RG_NANO) && !defined(SONY_PSP) && !defined(N3DS) /* Build issues */
 #if (PLUGIN_BUFFER_SIZE > 0x14000) && (MEMORYSIZE > 4) && (CONFIG_PLATFORM & (PLATFORM_NATIVE|PLATFORM_HOSTED)) && (defined(CPU_ARM) || defined(CPU_MIPS))
-sdl
 #endif
 #endif
 
-puzzles
 #endif
 
 #if    (CONFIG_KEYPAD != SANSA_M200_PAD) /* not enough buttons */ \
@@ -28,7 +25,6 @@ puzzles
     && (LCD_PIXELFORMAT != VERTICAL_INTERLEAVED) /* TODO */ \
     && (defined(HAVE_LCD_COLOR) || ((LCD_HEIGHT > 64) && (LCD_DEPTH >= 2)))
 #ifndef N3DS
-rockboy
 #endif
 #endif
 
@@ -41,16 +37,11 @@ tagcache
 fft
 #endif
 
-chessbox
 fractals
 imageviewer
-sudoku
-reversi
-goban
 
 #ifndef OLYMPUS_MROBE_500
 #if PLUGIN_BUFFER_SIZE > 0x40000 || PLUGIN_BUFFER_SIZE <= 0x20000 /* overlay */
-zxbox
 #endif
 #endif
 
@@ -58,13 +49,11 @@ zxbox
 #if defined(HAVE_LCD_COLOR) && ( (LCD_HEIGHT >= 90 && LCD_WIDTH >=116) \
                               || (LCD_HEIGHT >= 96 && LCD_WIDTH >=75) ) \
  || defined(IRIVER_H100_SERIES) || defined(IAUDIO_M5)
-pacbox
 #endif
 
 #if (defined(HAVE_LCD_COLOR) || defined(MROBE_100) || defined(SANSA_CLIPPLUS) \
     || defined(SANSA_CLIPV2) || (LCD_DEPTH == 2)) \
     && (MEMORYSIZE > 4 && !defined(RB_PROFILE)) && !defined(RG_NANO) /* musl libc issues */
-doom
 #endif
 
 #if MEMORYSIZE > 2 /* we need a lot of RAM for instruments */
@@ -94,9 +83,7 @@ h264_player
 #if PLUGIN_BUFFER_SIZE >= 0x80000
 lua
 lua_scripts
-picross
 #endif
 
 #if (LCD_DEPTH > 1)
-xrick
 #endif

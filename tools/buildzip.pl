@@ -166,7 +166,7 @@ sub make_install {
         glob_install("$src/rocks/$t/*", "$libdir/rocks/$t", "-m 0755");
     }
 
-    if(-e "$src/rocks/games/sgt_puzzles") {
+    if(-e "$src/rocks/games/sgt_puzzles" && glob("$src/rocks/games/sgt_puzzles/*")) {
         unless (glob_mkdir("$libdir/rocks/games/sgt_puzzles")) {
             return 0;
         }
@@ -199,8 +199,8 @@ sub make_install {
         #glob_copy("$ROOT/apps/plugins/lua_scripts/*.lua", "$temp_dir/rocks/demos/lua_scripts/");
     }
 
-    #lua picross puzzles
-    if(-e "$ROOT/apps/plugins/picross") {
+    #lua picross puzzles (M1-XTP: only with the game, which M1-XTP does not build)
+    if(-e "$ROOT/apps/plugins/picross" && -e "$libdir/rocks/games/picross.lua") {
         unless (glob_mkdir("$libdir/rocks/games/.picross")) {
             return 0;
         }
@@ -491,8 +491,8 @@ sub buildzip {
         glob_copy("$ROOT/apps/plugins/lua_scripts/*.lua", "$temp_dir/rocks/demos/lua_scripts/");
     }
 
-    #lua picross puzzles
-    if(-e "$ROOT/apps/plugins/picross") {
+    #lua picross puzzles (M1-XTP: only with the game, which M1-XTP does not build)
+    if(-e "$ROOT/apps/plugins/picross" && -e "$temp_dir/rocks/games/picross.lua") {
         glob_mkdir("$temp_dir/rocks/games/.picross");
         glob_copy("$ROOT/apps/plugins/picross/*.picross", "$temp_dir/rocks/games/.picross/");
     }
@@ -589,13 +589,16 @@ sub buildzip {
     }
 
     if($bitmap) {
-        copy("$ROOT/apps/plugins/sokoban.levels", "$temp_dir/rocks/games/sokoban.levels"); # sokoban levels
-        copy("$ROOT/apps/plugins/snake2.levels", "$temp_dir/rocks/games/snake2.levels"); # snake2 levels
+        # M1-XTP: a game's files go only with the game (most games aren't built)
+        copy("$ROOT/apps/plugins/sokoban.levels", "$temp_dir/rocks/games/sokoban.levels") if -e "$temp_dir/rocks/games/sokoban.rock";
+        copy("$ROOT/apps/plugins/snake2.levels", "$temp_dir/rocks/games/snake2.levels") if -e "$temp_dir/rocks/games/snake2.rock";
         copy("$ROOT/apps/plugins/rockbox-fonts.config", "$temp_dir/rocks/viewers/");
         # picross files
+        if (-e "$temp_dir/rocks/games/picross.lua") {
         copy("$ROOT/apps/plugins/picross_default.picross", "$temp_dir/rocks/games/picross_default.picross");
         copy("$ROOT/apps/plugins/bitmaps/native/picross_numbers.bmp",
              "$temp_dir/rocks/games/picross_numbers.bmp");
+        }
     }
 
     if(-e "$temp_dir/rocks/demos/pictureflow.rock") {

@@ -40,7 +40,7 @@ void rg_droid_head(int cx, int y, int w, int mood, int look);
 void rg_screen_begin(void);
 void rg_screen_end(void);
 
-/* settings and best scores for one game ("snake", "pong", ...) */
+/* settings and best scores for one game ("snake", "paddle", ...) */
 int rg_get(const char *game, const char *key, int def);
 void rg_set(const char *game, const char *key, int value);
 void rg_save(void);
