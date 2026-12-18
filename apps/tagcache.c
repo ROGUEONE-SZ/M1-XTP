@@ -4328,6 +4328,20 @@ long tagcache_m1x_find(const char *filename)
     return idx_id;
 }
 
+/* M1-XTP This Album: the album, album artist and artist of a file, as the
+ * seeks tagcache_search_add_filter() takes */
+bool tagcache_m1x_album_of(const char *filename, long *album, long *albumartist, long *artist)
+{
+    struct index_entry idx;
+    long idx_id = tagcache_m1x_find(filename);
+    if (idx_id < 0 || !get_index(-1, idx_id, &idx, true))
+        return false;
+    *album = idx.tag_seek[tag_album];
+    *albumartist = idx.tag_seek[tag_albumartist];
+    *artist = idx.tag_seek[tag_artist];
+    return true;
+}
+
 /* true while a delete must wait: the library check or a commit is changing the
  * database (both rewrite the files a delete would change) */
 bool tagcache_m1x_locked(void)

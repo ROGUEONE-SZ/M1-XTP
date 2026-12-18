@@ -169,6 +169,8 @@ bool tagcache_find_index(struct tagcache_search *tcs, const char *filename);
 /* M1-XTP: drop a deleted file from the database now (disk and RAM) */
 bool tagcache_m1x_forget(const char *filename);
 long tagcache_m1x_find(const char *filename);   /* entry of a file, -1: none */
+/* the album and (album) artist of a file, as search filters */
+bool tagcache_m1x_album_of(const char *filename, long *album, long *albumartist, long *artist);
 bool tagcache_m1x_forget_idx(long idx_id);
 bool tagcache_m1x_locked(void);                 /* a delete must wait */
 /* M1-XTP: how many times the database has been committed (changes after a rebuild) */

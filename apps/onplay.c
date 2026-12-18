@@ -68,6 +68,7 @@
 #endif
 #include "language.h"
 #include "m1x_delete.h"
+#include "m1x_album.h"
 
 static int onplay_result = ONPLAY_OK;
 static bool in_queue_submenu = false;
@@ -1362,6 +1363,8 @@ static int onplaymenu_callback(int action,
  * Settings; rating is the centre button's Rating view. */
 MENUITEM_FUNCTION(m1x_upnext_item, 0, "Up Next",
                   wps_view_cur_playlist, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_album_item, 0, "This Album",
+                  m1x_this_album, NULL, Icon_NOICON);
 MENUITEM_FUNCTION(m1x_songinfo_item, MENU_FUNC_CHECK_RETVAL, "Song Info",
                   browse_id3_wrapper, NULL, Icon_NOICON);
 MAKE_ONPLAYMENU( m1x_pltools_menu, "Playlist Tools", NULL, Icon_Playlist,
@@ -1369,7 +1372,7 @@ MAKE_ONPLAYMENU( m1x_pltools_menu, "Playlist Tools", NULL, Icon_Playlist,
                  &playing_time_item);
 MAKE_ONPLAYMENU( wps_onplay_menu, "Song Options",
            onplaymenu_callback, Icon_Audio,
-           &m1x_upnext_item, &cat_playlist_menu, &m1x_songinfo_item,
+           &m1x_upnext_item, &m1x_album_item, &cat_playlist_menu, &m1x_songinfo_item,
            &m1x_pltools_menu,
            &m1x_delete_playing_item,
          );
