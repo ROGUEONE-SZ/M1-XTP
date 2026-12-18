@@ -342,6 +342,16 @@ static void send_and_read_next(void);
 static bool ejected[NUM_DRIVES];
 static bool locked[NUM_DRIVES];
 
+/* M1-XTP: the computer has ejected every drive (the USB screen then says
+ * it's OK to disconnect) */
+bool usb_storage_m1x_ejected(void)
+{
+    for (int i = 0; i < NUM_DRIVES; i++)
+        if (!ejected[i])
+            return false;
+    return true;
+}
+
 static bool set_transfer_range(uint64_t usb_lba, uint32_t usb_count,
                                unsigned int multiplier, sector_t hw_sector_cnt)
 {

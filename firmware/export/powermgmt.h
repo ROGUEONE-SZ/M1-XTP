@@ -162,6 +162,7 @@ void set_battery_capacity(int capacity); /* set local battery capacity value */
 int get_battery_capacity(void); /* get local battery capacity value */
 
 void set_sleeptimer_duration(int minutes);
+void m1x_sleep_now(void);   /* M1-XTP: sleep timer ends now (fade, power off) */
 bool get_sleep_timer_active(void);
 int get_sleep_timer(void);
 void set_keypress_restarts_sleep_timer(bool enable);
@@ -169,6 +170,7 @@ void handle_auto_poweroff(void);
 void set_car_adapter_mode(bool setting);
 void reset_poweroff_timer(void);
 void cancel_shutdown(void);
+void m1x_shutdown_extend(void);  /* M1-XTP: a visible wait in the clean shutdown */
 void shutdown_hw(enum shutdown_type sd_type);
 void sys_poweroff(void);
 void sys_reboot(void);

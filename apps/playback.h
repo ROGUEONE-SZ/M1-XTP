@@ -63,6 +63,9 @@ void playback_release_aa_slot(int slot);
  *
  * Save to call from other threads */
 void playback_update_aa_dims(void);
+bool playback_m1x_take_aa_dims_changed(void);   /* M1-XTP */
+void playback_m1x_hold_aa_slots(bool hold);      /* M1-XTP */
+void m1x_audio_pause_async(void);                /* M1-XTP */
 
 struct bufopen_bitmap_data {
     struct dim *dim;
@@ -96,5 +99,9 @@ struct mp3entry* get_temp_mp3entry(struct mp3entry *free);
 
 void allocate_playback_log(void);
 void add_playbacklog(struct mp3entry *id3);
+
+/* M1-XTP: counts of events that interrupt the music (see the event log) */
+struct m1x_audio_events { unsigned long shrinks, remakes, stops, shrunk_bytes; };
+extern struct m1x_audio_events m1x_audio_events;
 
 #endif /* _PLAYBACK_H */

@@ -466,7 +466,11 @@ buflib_compact_and_shrink(struct buflib_context *ctx, unsigned shrink_hints)
             {
                 size_t free_space = (-before->val) * sizeof(union buflib_data);
                 size_t wanted = shrink_hints & BUFLIB_SHRINK_SIZE_MASK;
-                if (wanted < free_space) /* no shrink needed? */
+                /* no shrink needed. Asked to shrink by nothing, a callback
+                   did and said it shrank, and buflib_alloc_ex(), wanting a
+                   handle beside a last block that can't move, asked again
+                   for ever */
+                if (wanted <= free_space)
                     continue;
                 wanted -= free_space;
                 shrink_hints = pos_hints | wanted;
@@ -728,6 +732,16 @@ buflib_free(struct buflib_context *ctx, int handle_num)
     union buflib_data *handle = ctx->handle_table - handle_num,
                       *freed_block = handle_to_block(ctx, handle_num),
                       *block, *next_block;
+#if defined(SIMULATOR) && defined(M1X_POISON_FREED)
+    /* M1-XTP debugging: freed memory gets junk at once, so a pointer into it fails
+     * where it is used (on the iPod it still works until something reuses it) */
+    {
+        char *data = buflib_get_data(ctx, handle_num);
+        char *end = (char *)(freed_block + freed_block->val);
+        if (data > (char *)freed_block && end > data)
+            memset(data, 0xE5, end - data);
+    }
+#endif
     /* We need to find the block before the current one, to see if it is free
      * and can be merged with this one.
      */
@@ -804,18 +818,24 @@ buflib_allocatable(struct buflib_context* ctx)
             continue;
         }
 
-        /* an unmovable section resets the count as free space
-         * can't be contigous */
-        if (!IS_MOVABLE(block))
-        {
-            if (max_free_space < free_space)
-                max_free_space = free_space;
-            free_space = 0;
-        }
+        /* any block ends the free space before it: with the pool counted
+         * as compact, as now, buflib_alloc_ex() compacts no further and
+         * takes a free block as it is. A compaction leaves free space only
+         * before a block that didn't move: unmovable, pinned, or whose
+         * callback refused then (BUFLIB_CB_CANNOT_MOVE); one unpinned since
+         * is still where it was. */
+        if (max_free_space < free_space)
+            max_free_space = free_space;
+        free_space = 0;
     }
 
     /* select the best */
     max_free_space = MAX(max_free_space, free_space);
+    /* a block in a hole needs room for its header too, as
+     * free_space_at_end() allows for; buflib_alloc_maximum() asks for
+     * exactly this size, which must fit */
+    max_free_space = max_free_space > BUFLIB_NUM_FIELDS ?
+                     max_free_space - BUFLIB_NUM_FIELDS : 0;
     max_free_space *= sizeof(union buflib_data);
     max_free_space = MAX(max_free_space, free_space_at_end(ctx));
 
@@ -923,6 +943,9 @@ buflib_shrink(struct buflib_context* ctx, int handle, void* new_start, size_t ne
         union buflib_data *free_before = find_block_before(ctx, block, true);
         if (free_before)
             free_before->val += block->val;
+        /* free space before a block, as a free leaves it: the movable
+           blocks are no longer together */
+        ctx->compact = false;
 
         /* We didn't handle size changes yet, assign block to the new one
          * the code below the wants block whether it changed or not */
@@ -937,11 +960,13 @@ buflib_shrink(struct buflib_context* ctx, int handle, void* new_start, size_t ne
         else if (old_next_block->val < 0)
         {   /* enlarge next block by moving it up */
             new_next_block->val = old_next_block->val - (old_next_block - new_next_block);
+            ctx->compact = false;
         }
         else if (old_next_block != new_next_block)
         {   /* creating a hole */
             /* must be negative to indicate being unallocated */
             new_next_block->val = new_next_block - old_next_block;
+            ctx->compact = false;
         }
     }
 

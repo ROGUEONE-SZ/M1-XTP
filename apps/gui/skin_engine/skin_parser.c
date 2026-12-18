@@ -34,6 +34,9 @@
 #include "skin_buffer.h"
 #include "skin_debug.h"
 #include "skin_parser.h"
+#ifndef __PCTOOL__
+#include "m1x_busy.h"
+#endif
 #include "tag_table.h"
 
 #ifdef __PCTOOL__
@@ -565,6 +568,16 @@ static int parse_listitem(struct skin_element *element,
         else
             li->wrap = true;
     }
+    return 0;
+}
+
+/* M1-XTP: %ry(n) keeps n */
+static int parse_m1x_lyric(struct skin_element *element,
+                            struct wps_token *token,
+                            struct wps_data *wps_data)
+{
+    (void)wps_data;
+    token->value.i = element->params_count ? get_param(element, 0)->data.number : 0;
     return 0;
 }
 
@@ -2125,6 +2138,37 @@ static int load_skin_bmp(struct wps_data *wps_data, struct gui_img *img, char* b
 #endif/* !__PCTOOL__ */
 }
 
+#ifndef __PCTOOL__
+/* M1-XTP: where theme loading spends its time, per screen (statusbar, Now Playing,
+ * radio): read, parse, images, fonts in ms; and the slowest three images.
+ * Written to the boot log (m1x_bootlog.c). */
+long m1x_skin_ms[SKINNABLE_SCREENS_COUNT][4];
+char m1x_slow_img[3][40];
+long m1x_slow_ms[3];
+static void m1x_slow_note(const char *name, long ms)
+{
+    int k = 3;
+    while (k > 0 && ms > m1x_slow_ms[k - 1])
+        k--;
+    if (k >= 3)
+        return;
+    for (int j = 2; j > k; j--)
+    {
+        m1x_slow_ms[j] = m1x_slow_ms[j - 1];
+        strcpy(m1x_slow_img[j], m1x_slow_img[j - 1]);
+    }
+    m1x_slow_ms[k] = ms;
+    const char *slash = strrchr(name, '/');
+    strlcpy(m1x_slow_img[k], slash ? slash + 1 : name, sizeof m1x_slow_img[k]);
+}
+#define M1X_T0() long m1x_t = current_tick
+#define M1X_T(sk, i) do { m1x_skin_ms[sk][i] += (current_tick - m1x_t) * (1000 / HZ); m1x_t = current_tick; } while (0)
+#else
+#define M1X_T0() do {} while (0)
+#define M1X_T(sk, i) do {} while (0)
+#define m1x_slow_note(n, m) do {} while (0)
+#endif
+
 static bool load_skin_bitmaps(struct wps_data *wps_data, char *bmpdir)
 {
     struct skin_token_list *list;
@@ -2150,7 +2194,14 @@ static bool load_skin_bitmaps(struct wps_data *wps_data, char *bmpdir)
                 char path[MAX_PATH];
                 int handle;
                 strmemccpy(path, img->bm.data, sizeof(path));
+#ifndef __PCTOOL__
+                long m1x_i0 = current_tick;
+#endif
                 handle = load_skin_bmp(wps_data, img, bmpdir);
+#ifndef __PCTOOL__
+                m1x_busy_tick();   /* M1-XTP: a "Loading" droid keeps turning */
+                m1x_slow_note(path, (current_tick - m1x_i0) * (1000 / HZ));
+#endif
                 img->buflib_handle = handle;
                 img->loaded = img->buflib_handle > 0;
 
@@ -2244,6 +2295,9 @@ static bool skin_load_fonts(struct wps_data *data)
             snprintf(path, sizeof path, FONT_DIR "/%s", font->name);
 #ifndef __PCTOOL__
             font->id = font_load_ex(path, 0, skinfonts[font_id-2].glyphs);
+#ifndef __PCTOOL__
+            m1x_busy_tick();
+#endif
 
 #else
             font->id = font_load(path);
@@ -2482,8 +2536,14 @@ static int skin_element_callback(struct skin_element* element, void* data)
                 case SKIN_TOKEN_TRACK_ENDING:
                     function = parse_timeout_tag;
                     break;
+                case SKIN_TOKEN_M1X_LYRIC:
+                case SKIN_TOKEN_M1X_LYRIC_NOW:
+                    function = parse_m1x_lyric;
+                    break;
                 case SKIN_TOKEN_LIST_ITEM_TEXT:
                 case SKIN_TOKEN_LIST_ITEM_ICON:
+                case SKIN_TOKEN_LIST_ITEM_OPENS:
+                case SKIN_TOKEN_LIST_ITEM_TICKED:
                     function = parse_listitem;
                     break;
                 case SKIN_TOKEN_DISABLE_THEME:
@@ -2647,6 +2707,7 @@ bool skin_data_load(enum skinnable_screens skin, enum screen_type screen,
                     struct wps_data *wps_data, const char *buf, bool isfile,
                     struct skin_stats *stats)
 {
+    M1X_T0();
     char *wps_buffer = NULL;
     if (!wps_data || !buf)
         return false;
@@ -2712,6 +2773,7 @@ bool skin_data_load(enum skinnable_screens skin, enum screen_type screen,
         wps_buffer = (char*)buf;
     }
 
+    M1X_T(skin, 0);
     /* align to long */
     ALIGN_BUFFER(skin_buffer, buffersize, sizeof(long));
 #ifdef HAVE_BACKDROP_IMAGE
@@ -2742,9 +2804,13 @@ bool skin_data_load(enum skinnable_screens skin, enum screen_type screen,
     {
         snprintf(bmpdir, MAX_PATH, "%s", BACKDROP_DIR);
     }
+    M1X_T(skin, 1);
     /* load the bitmaps that were found by the parsing */
-    if (!load_skin_bitmaps(wps_data, bmpdir) ||
-        !skin_load_fonts(wps_data))
+    bool m1x_ok = load_skin_bitmaps(wps_data, bmpdir);
+    M1X_T(skin, 2);
+    m1x_ok = m1x_ok && skin_load_fonts(wps_data);
+    M1X_T(skin, 3);
+    if (!m1x_ok)
     {
         skin_data_reset(wps_data);
         return false;
@@ -2752,12 +2818,12 @@ bool skin_data_load(enum skinnable_screens skin, enum screen_type screen,
 #if defined(HAVE_ALBUMART) && !defined(__PCTOOL__)
     /* last_albumart_{width,height} is either both 0 or valid AA dimensions */
     struct skin_albumart *aa = SKINOFFSETTOPTR(skin_buffer, wps_data->albumart);
-    if (aa && (aa->state != WPS_ALBUMART_NONE ||
-        (((wps_data->last_albumart_height != aa->height) ||
-        (wps_data->last_albumart_width != aa->width)))))
-    {
+    /* M1-XTP: the music buffer is rebuilt (stopping the music) only when a cover
+     * slot got a size the buffered covers don't have. Stock Rockbox rebuilt it
+     * for every skin with album art. The M1-XTP themes claim every cover size in
+     * use, so after start-up a theme change never needs it. */
+    if (aa && aa->state != WPS_ALBUMART_NONE && playback_m1x_take_aa_dims_changed())
         playback_update_aa_dims();
-    }
 #endif
 #ifndef __PCTOOL__
     wps_data->buflib_handle = core_alloc(skin_buffer_usage());

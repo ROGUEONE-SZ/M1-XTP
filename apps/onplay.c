@@ -67,6 +67,7 @@
 #include "storage.h"
 #endif
 #include "language.h"
+#include "m1x_delete.h"
 
 static int onplay_result = ONPLAY_OK;
 static bool in_queue_submenu = false;
@@ -216,7 +217,7 @@ MENUITEM_FUNCTION(search_playlist_item, 0, ID2P(LANG_SEARCH_IN_PLAYLIST),
                   search_playlist, NULL, Icon_Playlist);
 MENUITEM_FUNCTION(playlist_save_item, 0, ID2P(LANG_SAVE_DYNAMIC_PLAYLIST),
                   save_playlist, NULL, Icon_Playlist);
-MENUITEM_FUNCTION(reshuffle_item, 0, ID2P(LANG_SHUFFLE_PLAYLIST),
+MENUITEM_FUNCTION(reshuffle_item, MENU_M1X_ACTS, ID2P(LANG_SHUFFLE_PLAYLIST),
                   shuffle_playlist, NULL, Icon_Playlist);
 MENUITEM_FUNCTION(playing_time_item, 0, ID2P(LANG_PLAYING_TIME),
                   playing_time, NULL, Icon_Playlist);
@@ -358,35 +359,35 @@ static int treeplaylist_callback(int action,
                                  struct gui_synclist *this_list);
 
 /* insert items */
-MENUITEM_FUNCTION_W_PARAM(i_pl_item, 0, ID2P(LANG_ADD),
+MENUITEM_FUNCTION_W_PARAM(i_pl_item, MENU_M1X_ACTS, ID2P(LANG_ADD),
                   add_to_playlist, &addtopl_insert,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(i_first_pl_item, 0, ID2P(LANG_PLAY_NEXT),
+MENUITEM_FUNCTION_W_PARAM(i_first_pl_item, MENU_M1X_ACTS, ID2P(LANG_PLAY_NEXT),
                   add_to_playlist, &addtopl_insert_first,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(i_last_pl_item, 0, ID2P(LANG_PLAY_LAST),
+MENUITEM_FUNCTION_W_PARAM(i_last_pl_item, MENU_M1X_ACTS, ID2P(LANG_PLAY_LAST),
                   add_to_playlist, &addtopl_insert_last,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(i_shuf_pl_item, 0, ID2P(LANG_ADD_SHUFFLED),
+MENUITEM_FUNCTION_W_PARAM(i_shuf_pl_item, MENU_M1X_ACTS, ID2P(LANG_ADD_SHUFFLED),
                   add_to_playlist, &addtopl_insert_shuf,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(i_last_shuf_pl_item, 0, ID2P(LANG_PLAY_LAST_SHUFFLED),
+MENUITEM_FUNCTION_W_PARAM(i_last_shuf_pl_item, MENU_M1X_ACTS, ID2P(LANG_PLAY_LAST_SHUFFLED),
                   add_to_playlist, &addtopl_insert_last_shuf,
                   treeplaylist_callback, Icon_Playlist);
 /* queue items */
-MENUITEM_FUNCTION_W_PARAM(q_pl_item, 0, ID2P(LANG_QUEUE),
+MENUITEM_FUNCTION_W_PARAM(q_pl_item, MENU_M1X_ACTS, ID2P(LANG_QUEUE),
                   add_to_playlist, &addtopl_queue,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(q_first_pl_item, 0, ID2P(LANG_QUEUE_FIRST),
+MENUITEM_FUNCTION_W_PARAM(q_first_pl_item, MENU_M1X_ACTS, ID2P(LANG_QUEUE_FIRST),
                   add_to_playlist, &addtopl_queue_first,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(q_last_pl_item, 0, ID2P(LANG_QUEUE_LAST),
+MENUITEM_FUNCTION_W_PARAM(q_last_pl_item, MENU_M1X_ACTS, ID2P(LANG_QUEUE_LAST),
                   add_to_playlist, &addtopl_queue_last,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(q_shuf_pl_item, 0, ID2P(LANG_QUEUE_SHUFFLED),
+MENUITEM_FUNCTION_W_PARAM(q_shuf_pl_item, MENU_M1X_ACTS, ID2P(LANG_QUEUE_SHUFFLED),
                   add_to_playlist, &addtopl_queue_shuf,
                   treeplaylist_callback, Icon_Playlist);
-MENUITEM_FUNCTION_W_PARAM(q_last_shuf_pl_item, 0, ID2P(LANG_QUEUE_LAST_SHUFFLED),
+MENUITEM_FUNCTION_W_PARAM(q_last_shuf_pl_item, MENU_M1X_ACTS, ID2P(LANG_QUEUE_LAST_SHUFFLED),
                   add_to_playlist, &addtopl_queue_last_shuf,
                   treeplaylist_callback, Icon_Playlist);
 
@@ -400,13 +401,55 @@ MAKE_ONPLAYMENU(queue_menu, ID2P(LANG_QUEUE_MENU),
                 &q_last_shuf_pl_item);
 
 /* replace playlist */
-MENUITEM_FUNCTION_W_PARAM(replace_pl_item, 0, ID2P(LANG_PLAY),
+MENUITEM_FUNCTION_W_PARAM(replace_pl_item, MENU_M1X_ACTS, ID2P(LANG_PLAY),
                   add_to_playlist, &addtopl_replace,
                   treeplaylist_callback, Icon_Playlist);
 
-MENUITEM_FUNCTION_W_PARAM(replace_shuf_pl_item, 0, ID2P(LANG_PLAY_SHUFFLED),
+MENUITEM_FUNCTION_W_PARAM(replace_shuf_pl_item, MENU_M1X_ACTS, ID2P(LANG_PLAY_SHUFFLED),
                   add_to_playlist, &addtopl_replace_shuffled,
                   treeplaylist_callback, Icon_Playlist);
+
+/* M1-XTP: Play Next, Add to Queue and Shuffle at the top of the long-press menu,
+ * as on an iPod. With nothing playing, both of the first two start playing it. */
+static int m1x_add(void *arg)
+{
+    struct add_to_pl_param *param = arg;
+    bool playing = audio_status() & AUDIO_STATUS_PLAY;
+    if (!playing || (param->flags & PL_REPLACE))
+    {
+        bool shuffled = param->position == PLAYLIST_INSERT_LAST_SHUFFLED;
+        int keep = global_settings.keep_current_track_on_replace_playlist;
+        global_settings.keep_current_track_on_replace_playlist = false;
+        add_to_playlist(shuffled ? &addtopl_replace_shuffled : &addtopl_replace);
+        global_settings.keep_current_track_on_replace_playlist = keep;
+        return 0;
+    }
+    add_to_playlist(arg);
+    splash(HZ, (param->flags & PL_QUEUE) ? "Added to Queue" : "Playing Next");
+    return 0;
+}
+static int m1x_add_callback(int action, const struct menu_item_ex *this_item,
+                             struct gui_synclist *this_list);
+MENUITEM_FUNCTION_W_PARAM(m1x_next_item, 0, "Play Next",
+                  m1x_add, &addtopl_insert_first, m1x_add_callback, Icon_Playlist);
+MENUITEM_FUNCTION_W_PARAM(m1x_queue_item, 0, "Add to Queue",
+                  m1x_add, &addtopl_queue_last, m1x_add_callback, Icon_Playlist);
+MENUITEM_FUNCTION_W_PARAM(m1x_shuffle_item, 0, "Shuffle",
+                  m1x_add, &addtopl_replace_shuffled, m1x_add_callback, Icon_Playlist);
+static int m1x_add_callback(int action, const struct menu_item_ex *this_item,
+                             struct gui_synclist *this_list)
+{
+    (void)this_list;
+    if (action != ACTION_REQUEST_MENUITEM)
+        return action;
+    int attr = selected_file.attr & FILE_ATTR_MASK;
+    bool dir = (selected_file.attr & ATTR_DIRECTORY) != 0;
+    if (attr != FILE_ATTR_AUDIO && attr != FILE_ATTR_M3U && !dir)
+        return ACTION_EXIT_MENUITEM;              /* nothing to play */
+    if (this_item == &m1x_shuffle_item && !dir && attr != FILE_ATTR_M3U)
+        return ACTION_EXIT_MENUITEM;              /* one song: no Shuffle */
+    return action;
+}
 
 MAKE_ONPLAYMENU(tree_playlist_menu, ID2P(LANG_PLAYING_NEXT),
                 treeplaylist_callback, Icon_Playlist,
@@ -505,6 +548,15 @@ void onplay_show_playlist_menu(const char* path, int attr, void (*playlist_inser
     selected_file_set(CONTEXT_STD, path, attr);
     in_queue_submenu = false;
     do_menu(&tree_playlist_menu, NULL, NULL, false);
+}
+
+/* M1-XTP: Album Flow's Play Next / Add to Queue / Shuffle */
+void m1x_playlist_add(const char *path, int attr, void (*playlist_insert_cb), int how)
+{
+    ctx_current_playlist_insert = playlist_insert_cb;
+    selected_file_set(CONTEXT_STD, path, attr);
+    m1x_add(how == 0 ? &addtopl_insert_first : how == 1 ? (void *)&addtopl_queue_last
+                                                          : (void *)&addtopl_replace_shuffled);
 }
 
 /* playlist catalog options */
@@ -772,7 +824,8 @@ static int wps_context_item_cb(int action,
     {
         int item = (intptr_t) this_item->menu_get_name_and_icon->list_get_name_data;
         int act =  HK_CTX_GET(item, global_settings.context_wps);
-        if (act == HOTKEY_OFF)
+        /* M1-XTP: no file browser and no pitch screen, so these go nowhere */
+        if (act == HOTKEY_OFF || act == HOTKEY_SHOW_IN_FILES || act == HOTKEY_PITCHSCREEN)
         {
             return ACTION_EXIT_MENUITEM;
         }
@@ -915,6 +968,55 @@ MENUITEM_FUNCTION(delete_dir_item, 0, ID2P(LANG_DELETE_DIR),
                  clipboard_delete_selected_fileobject, clipboard_callback, Icon_NOICON);
 MENUITEM_FUNCTION(create_dir_item, 0, ID2P(LANG_CREATE_DIR),
                   clipboard_create_dir, clipboard_callback, Icon_NOICON);
+
+/* M1-XTP: Delete Album / Delete Song / Delete This Song (only with m1x_allow_delete on) */
+static int m1x_delete_album_fn(void)
+{
+    if (m1x_delete_selected_album() > 0)
+        onplay_result = ONPLAY_RELOAD_DIR;
+    return 1;
+}
+static int m1x_delete_song_fn(void)
+{
+    if (m1x_delete_selected_song() > 0)
+        onplay_result = ONPLAY_RELOAD_DIR;
+    return 1;
+}
+static int m1x_delete_playing_fn(void)
+{
+    m1x_delete_playing_song();
+    return 1;
+}
+static int m1x_delete_callback(int action, const struct menu_item_ex *this_item,
+                                struct gui_synclist *this_list);
+MENUITEM_FUNCTION(m1x_delete_album_item, MENU_M1X_ACTS, "Delete Album",
+                  m1x_delete_album_fn, m1x_delete_callback, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_delete_song_item, MENU_M1X_ACTS, "Delete Song",
+                  m1x_delete_song_fn, m1x_delete_callback, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_delete_playing_item, MENU_M1X_ACTS, "Delete This Song",
+                  m1x_delete_playing_fn, m1x_delete_callback, Icon_NOICON);
+
+static int m1x_delete_callback(int action, const struct menu_item_ex *this_item,
+                                struct gui_synclist *this_list)
+{
+    (void)this_list;
+    if (action != ACTION_REQUEST_MENUITEM)
+        return action;
+    if (!m1x_delete_allowed())
+        return ACTION_EXIT_MENUITEM;
+    if (this_item == &m1x_delete_playing_item)
+        return selected_file.context == CONTEXT_WPS ? action : ACTION_EXIT_MENUITEM;
+#ifdef HAVE_TAGCACHE
+    if (selected_file.context == CONTEXT_ID3DB)
+    {
+        if (this_item == &m1x_delete_song_item)
+            return (selected_file.attr & FILE_ATTR_MASK) == FILE_ATTR_AUDIO ? action : ACTION_EXIT_MENUITEM;
+        if (this_item == &m1x_delete_album_item)
+            return tagtree_m1x_selected_is_album(tree_get_context()) ? action : ACTION_EXIT_MENUITEM;
+    }
+#endif
+    return ACTION_EXIT_MENUITEM;
+}
 
 /* other items */
 static bool list_viewers(void)
@@ -1155,6 +1257,8 @@ static int clipboard_callback(int action,
     switch (action)
     {
         case ACTION_REQUEST_MENUITEM:
+            if (this_item == &reveal_item) /* M1-XTP: no "Show in Files" */
+                return ACTION_EXIT_MENUITEM;
 #ifdef HAVE_MULTIVOLUME
             /* no rename+delete for volumes */
             if ((selected_file.attr & ATTR_VOLUME) &&
@@ -1253,6 +1357,23 @@ static int onplaymenu_callback(int action,
                                struct gui_synclist *this_list);
 
 /* used when onplay() is called in the CONTEXT_WPS context */
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+/* M1-XTP: hold Menu in Now Playing. Sound and playback settings live in
+ * Settings; rating is the centre button's Rating view. */
+MENUITEM_FUNCTION(m1x_upnext_item, 0, "Up Next",
+                  wps_view_cur_playlist, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_songinfo_item, MENU_FUNC_CHECK_RETVAL, "Song Info",
+                  browse_id3_wrapper, NULL, Icon_NOICON);
+MAKE_ONPLAYMENU( m1x_pltools_menu, "Playlist Tools", NULL, Icon_Playlist,
+                 &playlist_save_item, &search_playlist_item, &reshuffle_item,
+                 &playing_time_item);
+MAKE_ONPLAYMENU( wps_onplay_menu, "Song Options",
+           onplaymenu_callback, Icon_Audio,
+           &m1x_upnext_item, &cat_playlist_menu, &m1x_songinfo_item,
+           &m1x_pltools_menu,
+           &m1x_delete_playing_item,
+         );
+#else
 MAKE_ONPLAYMENU( wps_onplay_menu, ID2P(LANG_ONPLAY_MENU_TITLE),
            onplaymenu_callback, Icon_Audio,
            &wps_playlist_menu, &cat_playlist_menu,
@@ -1260,8 +1381,9 @@ MAKE_ONPLAYMENU( wps_onplay_menu, ID2P(LANG_ONPLAY_MENU_TITLE),
 #ifdef HAVE_TAGCACHE
            &rating_item,
 #endif
-           &bookmark_menu,
+           /* M1-XTP: no Bookmarks (nothing opens saved ones) */
            &view_cue_item,
+           &m1x_delete_playing_item,
 #ifndef HAVE_HOTKEY
            &context_item_0,
 #endif
@@ -1270,6 +1392,7 @@ MAKE_ONPLAYMENU( wps_onplay_menu, ID2P(LANG_ONPLAY_MENU_TITLE),
            &context_item_3,
            &context_item_4,
          );
+#endif
 
 int sort_playlists_callback(int action,
                             const struct menu_item_ex *this_item,
@@ -1293,9 +1416,14 @@ MENUITEM_FUNCTION(view_playlist_item, 0, ID2P(LANG_VIEW),
                   onplaymenu_callback, Icon_Playlist);
 
 /* used when onplay() is not called in the CONTEXT_WPS context */
-MAKE_ONPLAYMENU( tree_onplay_menu, ID2P(LANG_ONPLAY_MENU_TITLE),
+MAKE_ONPLAYMENU( tree_onplay_menu, "Options",
            onplaymenu_callback, Icon_file_view_menu,
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+           &m1x_next_item, &m1x_queue_item, &m1x_shuffle_item,
+           &view_playlist_item, &cat_playlist_menu,
+#else
            &view_playlist_item, &tree_playlist_menu, &cat_playlist_menu,
+#endif
            &rename_file_item, &clipboard_cut_item, &clipboard_copy_item,
            &clipboard_paste_item, &delete_file_item, &delete_dir_item,
            &list_viewers_item, &create_dir_item, &properties_item, &track_info_item,
@@ -1303,6 +1431,7 @@ MAKE_ONPLAYMENU( tree_onplay_menu, ID2P(LANG_ONPLAY_MENU_TITLE),
 #ifdef HAVE_TAGCACHE
            &pictureflow_item,
 #endif
+           &m1x_delete_album_item, &m1x_delete_song_item,
 #if LCD_DEPTH > 1
            &set_backdrop_item,
 #endif
@@ -1720,6 +1849,10 @@ int onplay(char* file, int attr, int from_context, bool hotkey, int customaction
 
     if (menu_selection == GO_TO_WPS)
         return ONPLAY_START_PLAY;
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+    if (menu_selection == GO_TO_ROOT)
+        return ONPLAY_OK;     /* M1-XTP: Menu means back, as on an iPod */
+#endif
     if (menu_selection == GO_TO_ROOT)
         return ONPLAY_MAINMENU;
     if (menu_selection == GO_TO_MAINMENU)

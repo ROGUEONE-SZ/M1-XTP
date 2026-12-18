@@ -292,7 +292,10 @@ static int ipod_unmount(struct ipod_t* ipod)
     char cmd[4096];
     int res;
 
-    sprintf(cmd, "/usr/sbin/diskutil unmount \"%ss2\"",ipod->diskname);
+    /* M1-XTP: the whole disk. Partition 2 is the music partition only on a
+       Windows-format iPod; on a Mac-format one it is the firmware and the music
+       partition (3) stays mounted, so macOS refuses the write */
+    sprintf(cmd, "/usr/sbin/diskutil unmountDisk \"%s\"",ipod->diskname);
     fprintf(stderr,"[INFO] ");
     res = system(cmd);
 
@@ -310,9 +313,25 @@ void ipod_print_error(char* msg)
     perror(msg);
 }
 
+/* M1-XTP: the disk can be handed over already open for reading and writing
+   (M1X_DISK_FD=<fd>), opened by macOS's authopen after the Mac's password, so
+   the app needs no Full Disk Access. The same descriptor serves the read-only
+   and the read-write phase. */
+static int m1x_disk_fd(void)
+{
+    const char* s = getenv("M1X_DISK_FD");
+    char* end;
+    long fd;
+    if (!s || !*s) return -1;
+    fd = strtol(s, &end, 10);
+    if (*end || fd < 3 || fd > 1024) return -1;
+    return (int)fd;
+}
+
 int ipod_open(struct ipod_t* ipod, int silent)
 {
-    ipod->dh=open(ipod->diskname,O_RDONLY);
+    int given = m1x_disk_fd();
+    ipod->dh = given >= 0 ? dup(given) : open(ipod->diskname,O_RDONLY);
     if (ipod->dh < 0) {
         if (!silent) perror(ipod->diskname);
         if(errno == EACCES) return -2;
@@ -321,6 +340,17 @@ int ipod_open(struct ipod_t* ipod, int silent)
 
     /* Read information about the disk */
 
+    /* M1-XTP test hook: a disk image (a regular file) can say the sector size
+       it stands in for, e.g. 2048 for an iPod Video 5.5 under Apple's software */
+    {
+        struct stat st;
+        const char* ss = getenv("M1X_IMAGE_SECTOR_SIZE");
+        if (ss && fstat(ipod->dh, &st) == 0 && S_ISREG(st.st_mode)) {
+            ipod->sector_size = atoi(ss);
+            get_geometry(ipod);
+            return 0;
+        }
+    }
     if(ioctl(ipod->dh,IPOD_SECTORSIZE_IOCTL,&ipod->sector_size) < 0) {
         ipod->sector_size=512;
         if (!silent) {
@@ -342,7 +372,10 @@ int ipod_reopen_rw(struct ipod_t* ipod)
 #endif
 
     close(ipod->dh);
-    ipod->dh=open(ipod->diskname,O_RDWR);
+    {
+        int given = m1x_disk_fd();
+        ipod->dh = given >= 0 ? dup(given) : open(ipod->diskname,O_RDWR);
+    }
     if (ipod->dh < 0) {
         perror(ipod->diskname);
         return -1;

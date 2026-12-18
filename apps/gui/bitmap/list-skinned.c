@@ -123,6 +123,22 @@ enum themable_icons skinlist_get_item_icon(int offset, bool wrap)
     return current_list->callback_get_item_icon(item, current_list->data);
 }
 
+bool skinlist_get_item_opens(int offset, bool wrap)
+{
+    int item = offset_to_item(offset, wrap);
+    if (item < 0 || !current_list || current_list->callback_get_item_opens == NULL)
+        return false;
+    return current_list->callback_get_item_opens(item, current_list->data);
+}
+
+bool skinlist_get_item_ticked(int offset, bool wrap)
+{
+    int item = offset_to_item(offset, wrap);
+    if (item < 0 || !current_list || current_list->callback_get_item_ticked == NULL)
+        return false;
+    return current_list->callback_get_item_ticked(item, current_list->data);
+}
+
 static bool is_selected = false;
 bool skinlist_is_selected_item(void)
 {

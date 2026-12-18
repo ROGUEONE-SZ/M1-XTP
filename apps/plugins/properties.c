@@ -104,10 +104,38 @@ static const unsigned char* p2str(const unsigned char* p)
     return (id != -1) ? rb->str(id) : p;
 }
 
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+/* M1-XTP: like About: one "Label: value" line per property, no [brackets] */
+#define M1X_ONELINE 2
+#else
+#define M1X_ONELINE 1
+#endif
+
 static const char * get_props(int selected_item, void* data,
                               char *buffer, size_t buffer_len)
 {
     (void)data;
+#if M1X_ONELINE == 2
+    const unsigned char * const *props = (PROPS_DIR == props_type) ? props_dir : props_file;
+    int n = (PROPS_DIR == props_type) ? (int)ARRAY_SIZE(props_dir) : (int)ARRAY_SIZE(props_file);
+    int i = selected_item * 2;
+    if (i + 1 >= n)
+        return "";
+    char label[64];
+    const char *l = (const char *)p2str(props[i]);
+    if (*l == '[')
+        l++;
+    rb->strlcpy(label, l, sizeof label);
+    size_t len = rb->strlen(label);
+    if (len && label[len - 1] == ']')
+        label[len - 1] = '\0';
+    const char *v = (const char *)props[i + 1];
+    if (v && *v)
+        rb->snprintf(buffer, buffer_len, "%s: %s", label, v);
+    else
+        rb->strlcpy(buffer, label, buffer_len);
+    return buffer;
+#endif
     if (PROPS_DIR == props_type)
         rb->strlcpy(buffer, selected_item >= (int)(ARRAY_SIZE(props_dir)) ?
                     "ERROR" : (char *) p2str(props_dir[selected_item]), buffer_len);
@@ -164,21 +192,25 @@ static void setup_properties_list(struct dir_stats *stats)
     else
         nb_props = NUM_DIR_PROPERTIES;
 
-    rb->gui_synclist_init(&properties_lists, &get_props, stats, false, 2, NULL);
+    rb->gui_synclist_init(&properties_lists, &get_props, stats, false, 3 - M1X_ONELINE, NULL);
     rb->gui_synclist_set_title(&properties_lists,
                                rb->str(props_type == PROPS_DIR ?
                                        LANG_PROPERTIES_DIRECTORY_PROPERTIES :
                                        LANG_PROPERTIES_FILE_PROPERTIES),
                                NOICON);
+#if M1X_ONELINE == 1
     if (rb->global_settings->talk_menu)
         rb->gui_synclist_set_voice_callback(&properties_lists, speak_property_selection);
-    rb->gui_synclist_set_nb_items(&properties_lists, nb_props*2);
+#else
+    (void)speak_property_selection;
+#endif
+    rb->gui_synclist_set_nb_items(&properties_lists, nb_props * 2 / M1X_ONELINE);
 }
 
 static int browse_file_or_dir(struct dir_stats *stats)
 {
     if (props_type == PROPS_DIR && stats->audio_file_count)
-        rb->gui_synclist_set_nb_items(&properties_lists, NUM_AUDIODIR_PROPERTIES*2);
+        rb->gui_synclist_set_nb_items(&properties_lists, NUM_AUDIODIR_PROPERTIES * 2 / M1X_ONELINE);
     rb->gui_synclist_draw(&properties_lists);
     rb->gui_synclist_speak_item(&properties_lists);
     while(true)
@@ -191,7 +223,7 @@ static int browse_file_or_dir(struct dir_stats *stats)
         {
             case ACTION_STD_OK:
                 rb->gui_synclist_scroll_stop(&properties_lists);
-                int sel_pos = rb->gui_synclist_get_sel_pos(&properties_lists);
+                int sel_pos = rb->gui_synclist_get_sel_pos(&properties_lists) * M1X_ONELINE;
 
                 /* "Show Track Info..." selected? */
                 if ((props_type == PROPS_PLAYLIST || props_type == PROPS_DIR) &&

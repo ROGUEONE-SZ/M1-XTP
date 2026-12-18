@@ -203,6 +203,18 @@ static enum themable_icons tree_get_fileicon(int selected_item, void * data)
     }
 }
 
+/* M1-XTP: songs play (no chevron); everything else in Music opens a list or screen */
+static bool tree_get_opens(int selected_item, void * data)
+{
+    struct tree_context * local_tc=(struct tree_context *)data;
+#ifdef HAVE_TAGCACHE
+    if (*(local_tc->dirfilter) == SHOW_ID3DB)
+        return tagtree_get_icon(&tc) != Icon_Audio;
+#endif
+    struct entry *entry = get_valid_entry(__func__, local_tc, selected_item);
+    return entry && (entry->attr & ATTR_DIRECTORY);
+}
+
 static int tree_voice_cb(int selected_item, void * data)
 {
     struct tree_context * local_tc=(struct tree_context *)data;
@@ -521,6 +533,7 @@ static int update_dir(void)
     gui_synclist_set_nb_items(list, tc.filesindir);
     gui_synclist_set_icon_callback(list,
                             global_settings.show_icons?tree_get_fileicon:NULL);
+    gui_synclist_set_opens_callback(list, tree_get_opens);
 #ifdef HAVE_TAGCACHE
     if(!id3db || global_settings.talk_menu)
 #endif
@@ -825,6 +838,9 @@ static int dirbrowse(void)
                 restore = do_restore_display;
                 break;
 
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+            case ACTION_STD_MENU:    /* M1-XTP: Menu goes back one level, as on an iPod */
+#endif
             case ACTION_STD_CANCEL:
                 exit_to_new_screen(0);
                 if (*tc.dirfilter > NUM_FILTER_MODES && tc.dirlevel < 1) {
@@ -856,9 +872,11 @@ static int dirbrowse(void)
                     restore = do_restore_display;
                 break;
 
+#if CONFIG_KEYPAD != IPOD_4G_PAD
             case ACTION_STD_MENU:
                 return exit_to_new_screen(GO_TO_ROOT);
                 break;
+#endif
 
 #ifdef HAVE_RECORDING
             case ACTION_STD_REC:

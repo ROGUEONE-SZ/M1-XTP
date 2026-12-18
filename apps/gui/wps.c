@@ -21,6 +21,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "config.h"
+#include "string-extra.h"
 
 #include "system.h"
 #include "file.h"
@@ -63,6 +64,7 @@
 #include "statusbar-skinned.h"
 #include "skin_engine/wps_internals.h"
 #include "open_plugin.h"
+#include "m1x_np.h"
 
 #ifdef USB_ENABLE_AUDIO
 #include "usbstack/usb_audio.h"
@@ -713,6 +715,198 @@ static inline int action_wpsab_single(long button)
  * In either way, call gwps_leave_wps(true), in order to restore the correct
  * "main screen" backdrops and statusbars
  */
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+/* ------------------------------------------------ M1-XTP Now Playing modes
+ * Centre: view -> Scrub -> Rating -> next view. Hold centre: Lyrics on/off.
+ * Hold Menu: the song's options (stock Rockbox: the centre hold).
+ * Scrub moves through the song with the wheel; the jump happens once the wheel
+ * rests (as ⏮/⏭ held do). Scrub and Rating go back after 5 s untouched. */
+static long m1x_mode_tick;           /* last touch in Scrub/Rating */
+static bool m1x_scrubbing;
+static long m1x_scrub_tick;
+static char m1x_mode_song[MAX_PATH];   /* the song the mode began on */
+
+static bool m1x_song_changed(void)
+{
+    const struct mp3entry *id3 = get_wps_state()->id3;
+    return strcmp(id3 ? id3->path : "", m1x_mode_song) != 0;
+}
+
+static void m1x_set_mode(int mode)
+{
+    if (m1x_np_mode == M1X_MODE_RATING && mode != M1X_MODE_RATING)
+        m1x_rate_commit();
+    m1x_np_mode = mode;
+    m1x_mode_tick = current_tick;
+    const struct mp3entry *id3 = get_wps_state()->id3;
+    strlcpy(m1x_mode_song, id3 ? id3->path : "", sizeof m1x_mode_song);
+    FOR_NB_SCREENS(i)  /* the droid's level refresh only while it shows */
+        skin_get_gwps(WPS, i)->data->peak_meter_enabled = false;
+    skin_request_full_update(WPS);
+}
+
+static void m1x_scrub_finish(void)
+{
+    struct wps_state *st = get_wps_state();
+    if (!m1x_scrubbing)
+        return;
+    m1x_scrubbing = false;
+    if (st->id3)
+    {
+        st->id3->elapsed += st->ff_rewind_count;
+        audio_ff_rewind(st->id3->elapsed);
+    }
+    st->ff_rewind_count = 0;
+}
+
+static void m1x_scrub(int dir)
+{
+    struct wps_state *st = get_wps_state();
+    struct mp3entry *id3 = st->id3;
+    if (!id3 || !id3->length)
+        return;
+    if (!m1x_scrubbing)
+    {
+        audio_pre_ff_rewind();
+        m1x_scrubbing = true;
+        st->ff_rewind_count = 0;
+    }
+    long step = MAX(1000L, (long)id3->length / 100);     /* 1 % a click */
+    if (TIME_BEFORE(current_tick, m1x_scrub_tick + HZ/12))
+        step *= 3;                                        /* turned quickly */
+    m1x_scrub_tick = current_tick;
+    long pos = (long)id3->elapsed + st->ff_rewind_count + dir * step;
+    if (pos < 0)
+        pos = 0;
+    if (pos > (long)id3->length - 1000)
+        pos = MAX(0L, (long)id3->length - 1000);
+    st->ff_rewind_count = pos - (long)id3->elapsed;
+}
+
+/* the M1-XTP meaning of a button in Now Playing; ACTION_NONE when handled */
+static int m1x_wps_button(int button, bool *update)
+{
+    struct wps_state *st = get_wps_state();
+    int mode = m1x_np_mode;
+
+    /* a new song: Rating keeps its droids, Lyrics shows the new song's */
+    if (mode != M1X_MODE_NONE && m1x_song_changed())
+    {
+        if (m1x_scrubbing)
+            m1x_scrub_finish();
+        if (mode == M1X_MODE_LYRICS
+            && !(st->id3 && m1x_lyrics_load(st->id3->path)))
+            m1x_set_mode(M1X_MODE_NONE);
+        else
+            m1x_set_mode(mode == M1X_MODE_LYRICS ? mode : M1X_MODE_NONE);
+        *update = true;
+    }
+    if (m1x_scrubbing && TIME_AFTER(current_tick, m1x_scrub_tick + HZ/2)
+        && button != ACTION_WPS_VOLUP && button != ACTION_WPS_VOLDOWN)
+        m1x_scrub_finish();
+    if ((mode == M1X_MODE_SCRUB || mode == M1X_MODE_RATING)
+        && TIME_AFTER(current_tick, m1x_mode_tick + 5*HZ) && !m1x_scrubbing)
+    {
+        m1x_set_mode(M1X_MODE_NONE);
+        *update = true;
+    }
+
+    switch (button)
+    {
+    case ACTION_WPS_BROWSE:
+        if (mode == M1X_MODE_NONE)
+            m1x_set_mode(M1X_MODE_SCRUB);
+        else if (mode == M1X_MODE_SCRUB)
+        {
+            m1x_scrub_finish();
+            m1x_set_mode(M1X_MODE_RATING);
+        }
+        else if (mode == M1X_MODE_RATING)
+        {
+            m1x_set_mode(M1X_MODE_NONE);
+            global_settings.m1x_np_view =
+                (global_settings.m1x_np_view + 1) % M1X_NP_VIEWS;
+            settings_save();   /* written when the disk next spins */
+        }
+        else
+            m1x_set_mode(M1X_MODE_NONE);   /* Lyrics: back to the view */
+        *update = true;
+        return ACTION_NONE;
+
+    case ACTION_WPS_CONTEXT:                 /* hold centre: Lyrics */
+        action_wait_for_release();
+        if (mode == M1X_MODE_LYRICS)
+            m1x_set_mode(M1X_MODE_NONE);
+        else
+        {
+            m1x_scrub_finish();
+            if (st->id3 && m1x_lyrics_load(st->id3->path))
+                m1x_set_mode(M1X_MODE_LYRICS);
+            else
+                splash(HZ, "No lyrics for this song");
+        }
+        *update = true;
+        return ACTION_NONE;
+
+    case ACTION_WPS_QUICKSCREEN:             /* hold Menu: the song's options */
+        action_wait_for_release();
+        m1x_scrub_finish();
+        if (mode != M1X_MODE_LYRICS)
+            m1x_set_mode(M1X_MODE_NONE);
+        return ACTION_WPS_CONTEXT;
+
+    case ACTION_WPS_VOLUP:
+    case ACTION_WPS_VOLDOWN:
+    {
+        int dir = button == ACTION_WPS_VOLUP ? 1 : -1;
+        if (mode == M1X_MODE_SCRUB)
+            m1x_scrub(dir);
+        else if (mode == M1X_MODE_RATING)
+        {
+            if (!m1x_rate(dir))
+            {
+                splash(HZ*2, "Rating needs Count Plays & Ratings on");
+                m1x_set_mode(M1X_MODE_NONE);
+            }
+        }
+        else if (mode == M1X_MODE_LYRICS)
+            m1x_lyrics_scroll(dir);
+        else
+            return button;
+        m1x_mode_tick = current_tick;
+        FOR_NB_SCREENS(i)
+            skin_update(WPS, i, SKIN_REFRESH_NON_STATIC);
+        return ACTION_NONE;
+    }
+    case ACTION_WPS_MENU:
+    case ACTION_WPS_STOP:
+    case ACTION_WPS_PLAY:
+    case ACTION_WPS_SKIPNEXT:
+    case ACTION_WPS_SKIPPREV:
+    case ACTION_WPS_SEEKFWD:
+    case ACTION_WPS_SEEKBACK:
+        m1x_scrub_finish();
+        if (mode == M1X_MODE_SCRUB || mode == M1X_MODE_RATING)
+        {
+            if (button == ACTION_WPS_MENU)
+            {
+                m1x_set_mode(M1X_MODE_NONE);    /* Menu: back to the view first */
+                *update = true;
+                return ACTION_NONE;
+            }
+        }
+        if (button == ACTION_WPS_MENU && mode == M1X_MODE_LYRICS)
+        {
+            m1x_set_mode(M1X_MODE_NONE);
+            *update = true;
+            return ACTION_NONE;
+        }
+        return button;
+    }
+    return button;
+}
+#endif /* IPOD_4G_PAD */
+
 long gui_wps_show(void)
 {
 /* NOTE: if USBAudio ever gets its own DSP channel, this block can go away! */
@@ -732,6 +926,14 @@ long gui_wps_show(void)
     struct wps_state *state = get_wps_state();
 
     ab_reset_markers();
+
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+    m1x_np_mode = M1X_MODE_NONE;   /* M1-XTP: Now Playing opens on a view, not a mode */
+    m1x_scrubbing = false;
+#endif
+    /* M1-XTP: Settings > Display > Now Playing Opens On (0 = the last view used) */
+    if (global_settings.m1x_np_open > 0 && global_settings.m1x_np_open <= M1X_NP_VIEWS)
+        global_settings.m1x_np_view = global_settings.m1x_np_open - 1;
 
     wps_state_init();
     while ( 1 )
@@ -761,6 +963,9 @@ long gui_wps_show(void)
         /* we remove the update delay since it's not very usable in the wps,
          * e.g. during volume changing or ffwd/rewind */
             sb_skin_set_update_delay(0);
+            /* M1-XTP: a button still held from the screen before (a song chosen
+             * in Album Flow or a list) must not count as a centre press here */
+            action_wait_for_release();
             skin_request_full_update(WPS);
             update = true;
             gwps_enter_wps(theme_enabled);
@@ -809,7 +1014,13 @@ long gui_wps_show(void)
 #endif
         button = do_party_mode(button); /* block select actions in party mode */
 
-        button = action_wpsab_single(button); /* iPods/X5/M5 */
+        /* M1-XTP: Select keeps cycling the views in A-B mode too (stock iPods
+         * made it the A-B marker button, so the views seemed dead with Repeat
+         * A-B on); Previous sets A and Next sets B, see below */
+        (void)action_wpsab_single;
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+        button = m1x_wps_button(button, &update);
+#endif
 
         switch(button)
         {
@@ -864,8 +1075,15 @@ long gui_wps_show(void)
             break;
 
             case ACTION_WPS_BROWSE:
-                gwps_leave_wps(true);
-                return GO_TO_PREVIOUS_BROWSER;
+                /* M1-XTP: the centre button cycles the Now Playing views
+                 * (Menu goes back to the browser, as on an iPod) */
+                global_settings.m1x_np_view =
+                    (global_settings.m1x_np_view + 1) % M1X_NP_VIEWS;
+                FOR_NB_SCREENS(i)  /* the droid's level refresh only while it shows */
+                    skin_get_gwps(WPS, i)->data->peak_meter_enabled = false;
+                settings_save();   /* written when the disk next spins */
+                skin_request_full_update(WPS);
+                update = true;
                 break;
 
                 /* play/pause */
@@ -938,15 +1156,17 @@ long gui_wps_show(void)
             case ACTION_WPS_SKIPPREV:
                 last_left = current_tick;
 
-                /* if we're in A/B repeat mode and the current position
-                   is past the A marker, jump back to the A marker... */
-                if ( ab_repeat_mode_enabled() && ab_after_A_marker(state->id3->elapsed) )
+                /* M1-XTP: in A-B mode, Previous sets A here */
+                if (ab_repeat_mode_enabled())
                 {
-                    ab_jump_to_A_marker();
+                    unsigned long e = state->id3->elapsed / 1000;
+                    ab_reset_markers();
+                    ab_set_A_marker(state->id3->elapsed);
+                    splashf(HZ*2, "A set at %lu:%02lu. Next sets B", e / 60, e % 60);
+                    restore = true;
                     break;
                 }
-                else /* ...otherwise, do it normally */
-                    play_hop(-1);
+                play_hop(-1);
                 break;
 
                 /* next
@@ -954,18 +1174,31 @@ long gui_wps_show(void)
             case ACTION_WPS_SKIPNEXT:
                 last_right = current_tick;
 
-                /* if we're in A/B repeat mode and the current position is
-                   before the A marker, jump to the A marker... */
-                if ( ab_repeat_mode_enabled() )
+                /* M1-XTP: in A-B mode, Next sets B (and loops), or clears both */
+                if (ab_repeat_mode_enabled())
                 {
-                    if ( ab_before_A_marker(state->id3->elapsed) )
+                    unsigned int a, b;
+                    if (!ab_get_A_marker(&a))
+                        splash(HZ*2, "Press Previous to set A");
+                    else if (ab_get_B_marker(&b))
                     {
-                        ab_jump_to_A_marker();
-                        break;
+                        ab_reset_markers();
+                        splash(HZ*2, "A-B off. Previous sets A");
                     }
+                    else if (state->id3->elapsed <= a)
+                        splash(HZ*2, "Let it play past A, then press Next");
+                    else
+                    {
+                        ab_set_B_marker(state->id3->elapsed);
+                        ab_jump_to_A_marker();
+                        unsigned long sa = a / 1000, sb = state->id3->elapsed / 1000;
+                        splashf(HZ*2, "Repeating %lu:%02lu to %lu:%02lu",
+                                sa / 60, sa % 60, sb / 60, sb % 60);
+                    }
+                    restore = true;
+                    break;
                 }
-                else /* ...otherwise, do it normally */
-                    play_hop(1);
+                play_hop(1);
                 break;
                 /* next / prev directories */
                 /* and set A-B markers if in a-b mode */

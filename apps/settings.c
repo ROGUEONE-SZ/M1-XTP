@@ -35,6 +35,8 @@
 #include "crc32.h"
 #include "sound.h"
 #include "settings.h"
+#include "m1x_bootlog.h"
+#include "m1x_quick.h"
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
 #include "videoout.h"
 #endif
@@ -51,6 +53,8 @@
 #include "screens.h"
 #include "ctype.h"
 #include "file.h"
+#include "dir.h"
+#include "core_alloc.h"
 #include "system.h"
 #include "general.h"
 #include "misc.h"
@@ -122,32 +126,74 @@ static char *debug_get_flags(uint32_t flags);
 
 #ifndef __PCTOOL__
 
-#ifdef ROCKBOX_NO_TEMP_SETTINGS_FILE /* Overwrites same file each time */
-#define CONFIGFILE_TEMP CONFIGFILE
-#define RESUMEFILE_TEMP RESUMEFILE
-#define rename_temp_file(a,b,c)
-#else /* creates temp files on save, renames next load, saves old file if desired */
-#define CONFIGFILE_TEMP CONFIGFILE".new"
-#define RESUMEFILE_TEMP RESUMEFILE".new"
+/* A save of config.cfg or .resume.cfg goes to .new, promoted at the next
+   boot if whole, the file before it kept as .old: nothing is renamed while
+   in use, as a cut inside a rename can leave the file under neither name. */
+#define CONFIGFILE_NEW CONFIGFILE".new"
+#define CONFIGFILE_OLD CONFIGFILE".old"
+#define RESUMEFILE_NEW RESUMEFILE".new"
+#define RESUMEFILE_OLD RESUMEFILE".old"
 
 static void debug_available_settings(void);
 
-static void rename_temp_file(const char *tempfile,
-                            const char *file,
-                            const char *oldfile)
+/* Not empty; ours also ends with a line break, which one cut short may
+   lack, and is at most 64 KB. One edited on a computer may lack the break. */
+static bool settings_file_whole(const char *path, bool ours)
 {
-    /* if tempfile does not exist -- Return
-     * if oldfile is supplied     -- Rename file to oldfile
-     * if tempfile does exist     -- Rename tempfile to file
-    */
-    if (file_exists(tempfile))
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+
+    off_t size = ffilesize(fd);
+    bool whole = size > 0;
+    if (whole && ours)
     {
-        if (oldfile != NULL && file_exists(file))
-            rename(file, oldfile);
-        rename(tempfile, file);
+        char last;
+        whole = size <= 0x10000 && lseek(fd, -1, SEEK_END) >= 0 &&
+                read(fd, &last, 1) == 1 && last == '\n';
+    }
+
+    close(fd);
+    return whole;
+}
+
+/* Puts a whole new in file's place and file in old's. Each name is removed
+   before another file takes it: renamed over a name, a file has it twice
+   until the one it replaces is gone, and a cut between leaves both. */
+static bool settings_file_replace(const char *new, const char *file,
+                                  const char *old)
+{
+    if (!settings_file_whole(new, true))
+        return false;
+
+    remove(old);
+    if (settings_file_whole(file, false))
+    {
+        if (rename(file, old) < 0)
+            return false;
+    }
+    else
+        remove(file);
+
+    return rename(new, file) == 0;
+}
+
+/* At boot: the last save if whole, else file as it was; an empty or missing
+   file is then old again, or none, so that a first start asks its
+   questions. */
+static void settings_file_recover(const char *file, const char *new,
+                                  const char *old)
+{
+    if (file_exists(new) && !settings_file_replace(new, file, old))
+        remove(new);
+
+    if (!settings_file_whole(file, false))
+    {
+        remove(file);
+        if (settings_file_whole(old, false))
+            rename(old, file);
     }
 }
-#endif /* ndef ROCKBOX_NO_TEMP_SETTINGS_FILE */
 
 #endif // !__PCTOOL__
 
@@ -202,9 +248,8 @@ void settings_load(void)
     logf("\r\n%s()\r\n", __func__);
     debug_available_settings();
 
-    /* make temp files current make current files .old */
-    rename_temp_file(RESUMEFILE_TEMP, RESUMEFILE, RESUMEFILE".old");
-    rename_temp_file(CONFIGFILE_TEMP, CONFIGFILE, CONFIGFILE".old");
+    settings_file_recover(RESUMEFILE, RESUMEFILE_NEW, RESUMEFILE_OLD);
+    settings_file_recover(CONFIGFILE, CONFIGFILE_NEW, CONFIGFILE_OLD);
 
     settings_load_config(CONFIGFILE, false); /* load user_settings items */
     settings_load_config(RESUMEFILE, false); /* load system_status items */
@@ -414,6 +459,12 @@ bool string_to_cfg(const char *name, char* value, bool *theme_changed)
 }
 
 #ifndef __PCTOOL__
+static int m1x_reserve_hid;      /* M1-XTP: theme reserve, see settings_apply_theme() */
+static size_t m1x_reserve_size;
+static void m1x_log_theme_change(const char *file, bool was_playing,
+                                  const struct m1x_audio_events *before, long ticks);
+void settings_apply_theme(void);
+
 bool settings_load_config(const char* file, bool apply)
 {
     logf("%s()\r\n", __func__);
@@ -475,7 +526,18 @@ bool settings_load_config(const char* file, bool apply)
         (void) import_open_plugins;
 #endif
 
-    if (apply)
+    if (apply && strstr(file, THEME_DIR))
+    {   /* M1-XTP: a theme changes only how things look. Applying every setting
+         * also re-applies playback frequency, crossfade, sound effects, language
+         * and voice, which can restart or stop the music on the iPod. */
+        struct m1x_audio_events before = m1x_audio_events;
+        bool was_playing = (audio_status() & AUDIO_STATUS_PLAY) && !(audio_status() & AUDIO_STATUS_PAUSE);
+        long t0 = current_tick;
+        settings_save();
+        settings_apply_theme();
+        m1x_log_theme_change(file, was_playing, &before, current_tick - t0);
+    }
+    else if (apply)
     {
         settings_save();
         settings_apply(true);
@@ -483,6 +545,139 @@ bool settings_load_config(const char* file, bool apply)
             settings_apply_skins();
     }
     return true;
+}
+
+/* M1-XTP: one line per theme change in /.m1xtp/audio-events.txt */
+static void m1x_log_theme_change(const char *file, bool was_playing,
+                                  const struct m1x_audio_events *before, long ticks)
+{
+    bool playing = (audio_status() & AUDIO_STATUS_PLAY) && !(audio_status() & AUDIO_STATUS_PAUSE);
+    if (!dir_exists("/.m1xtp"))
+        mkdir("/.m1xtp");
+    m1x_log_rotate("/.m1xtp/audio-events.txt", "/.m1xtp/audio-events.old.txt");
+    int fd = open("/.m1xtp/audio-events.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    const char *name = strrchr(file, '/');
+    fdprintf(fd, "theme \"%s\" ms=%ld music_before=%s music_after=%s buffer_shrinks=%lu (%lu KB) buffer_remakes=%lu stops=%lu reserve_kb=%lu\n",
+             name ? name + 1 : file, ticks * 1000 / HZ,
+             was_playing ? "playing" : "not-playing", playing ? "playing" : "not-playing",
+             m1x_audio_events.shrinks - before->shrinks,
+             (m1x_audio_events.shrunk_bytes - before->shrunk_bytes) / 1024,
+             m1x_audio_events.remakes - before->remakes,
+             m1x_audio_events.stops - before->stops,
+             (unsigned long)(m1x_reserve_size / 1024));
+    close(fd);
+}
+
+/* M1-XTP: memory set aside at start-up for theme changes. A new theme's fonts and
+ * images are loaded into it instead of being taken from the music buffer, which
+ * would stop and restart the music each time. */
+#define M1X_THEME_RESERVE (2*1024*1024)   /* also Album Flow's slide cache, see m1x_borrow_reserve */
+
+/* at start-up, before any music plays: taking memory from the music buffer is harmless then */
+void m1x_theme_reserve_init(void)
+{
+    if (m1x_reserve_hid > 0)
+        return;
+    m1x_reserve_hid = core_alloc(M1X_THEME_RESERVE);
+    m1x_reserve_size = m1x_reserve_hid > 0 ? M1X_THEME_RESERVE : 0;
+}
+
+#ifdef SIMULATOR
+/* debugging (main(), after audio_init): no spare memory, as on the iPods, where
+ * the music buffer takes it all; what a screen loads has to come from somewhere */
+void m1x_sim_tight_memory(void)
+{
+    if (!getenv("M1X_TIGHT_MEMORY"))
+        return;
+    size_t n = core_allocatable();
+    if (n > 8192)
+        core_alloc(n - 4096);
+    printf("m1x: tight memory, %lu bytes taken\n", (unsigned long)n); fflush(stdout);
+}
+#endif
+
+/* after a theme change: take back what is free, never squeezing the music buffer */
+static void m1x_theme_reserve_retake(void)
+{
+    if (m1x_reserve_hid > 0)
+        return;
+    size_t n = core_allocatable();
+    n = n > 4096 ? n - 4096 : 0;          /* stay clear of the block's edge */
+    if (n > M1X_THEME_RESERVE)
+        n = M1X_THEME_RESERVE;
+    m1x_reserve_hid = n >= 64*1024 ? core_alloc(n) : 0;
+    m1x_reserve_size = m1x_reserve_hid > 0 ? n : 0;
+}
+
+/* M1-XTP: Album Flow keeps the music playing, so it only has the small plugin
+ * buffer, room for a handful of covers. While it is open (no theme can change
+ * then) it borrows the theme reserve for its slide cache. Pinned, so buflib
+ * never moves it under the plugin. */
+static bool m1x_reserve_lent;
+void *m1x_borrow_reserve(size_t *size)
+{
+    if (m1x_reserve_hid <= 0 || m1x_reserve_lent)
+    {
+        *size = 0;
+        return NULL;
+    }
+    core_pin(m1x_reserve_hid);
+    m1x_reserve_lent = true;
+    *size = m1x_reserve_size;
+    return core_get_data(m1x_reserve_hid);
+}
+
+void m1x_return_reserve(void)
+{
+    if (!m1x_reserve_lent)
+        return;
+    core_unpin(m1x_reserve_hid);
+    m1x_reserve_lent = false;
+}
+
+void m1x_reserve_lend(void)
+{
+    m1x_return_reserve();
+    if (m1x_reserve_hid > 0)
+        m1x_reserve_hid = core_free(m1x_reserve_hid);
+}
+
+void m1x_reserve_take_back(void)
+{
+    m1x_theme_reserve_retake();
+}
+
+/* M1-XTP: apply only what a theme sets: UI font, colours, icons, skins, lists */
+void settings_apply_theme(void)
+{
+    m1x_return_reserve();
+    if (m1x_reserve_hid > 0)
+        m1x_reserve_hid = core_free(m1x_reserve_hid);   /* room for the new theme */
+    if (global_settings.font_file[0] && global_settings.font_file[0] != '-')
+    {
+        char buf[MAX_PATH];
+        int font_ui = screens[SCREEN_MAIN].getuifont();
+        snprintf(buf, sizeof buf, FONT_DIR "/%s.fnt", global_settings.font_file);
+        if (!font_filename_matches_loaded_id(font_ui, buf))
+        {
+            if (font_ui >= 0)
+                font_unload(font_ui);
+            int rc = font_load_ex(buf, 0, global_settings.glyphs_to_cache);
+            screens[SCREEN_MAIN].setuifont(rc);
+            screens[SCREEN_MAIN].setfont(rc);
+        }
+    }
+    icons_init();
+#ifdef HAVE_LCD_COLOR
+    read_color_theme_file();
+    screens[SCREEN_MAIN].set_foreground(global_settings.fg_color);
+    screens[SCREEN_MAIN].set_background(global_settings.bg_color);
+#endif
+    settings_apply_skins();
+    viewportmanager_theme_changed(THEME_UI_VIEWPORT|THEME_LANGUAGE|THEME_BUTTONBAR);
+    m1x_theme_reserve_retake();
 }
 
 /** Writing to a config file and saving settings **/
@@ -635,13 +830,14 @@ static bool settings_write_config(const char* filename, int options)
     if (fd < 0)
         return false;
 
+    bool ok = true;
     if (options != SETTINGS_SAVE_RESUMEINFO)
     {
-        fdprintf(fd, "# .cfg file created by rockbox %s - "
-                 "http://www.rockbox.org\r\n\r\n", rbversion);
+        static const char head[] = "# M1-XTP settings\r\n\r\n"; /* M1-XTP */
+        ok = write(fd, head, sizeof(head) - 1) == (ssize_t)(sizeof(head) - 1);
     }
 
-    for(i=0; i<nb_settings; i++)
+    for(i=0; ok && i<nb_settings; i++)
     {
         const struct settings_list *setting = &settings[i];
         if (!setting->cfg_name || (setting->flags & F_DEPRECATED))
@@ -692,7 +888,9 @@ static bool settings_write_config(const char* filename, int options)
         cfg_to_string(setting, value, MAX_PATH);
         logf("Written: '%s: %s'\r\n",setting->cfg_name, value);
 
-        fdprintf(fd,"%s: %s\r\n",setting->cfg_name,value);
+        /* fdprintf() counts only the bytes that reached the file */
+        ok = fdprintf(fd,"%s: %s\r\n",setting->cfg_name,value) ==
+             (int)(strlen(setting->cfg_name) + strlen(value) + 4);
     } /* for(...) */
 #ifndef __PCTOOL__
     if (options == SETTINGS_SAVE_ALL)
@@ -701,8 +899,19 @@ static bool settings_write_config(const char* filename, int options)
         open_plugin_export(fd);
     }
 #endif
-    close(fd);
-    return true;
+    return close(fd) == 0 && ok;
+}
+
+static bool settings_save_new(const char *new, int options)
+{
+    /* a leftover .new under 64 KB would be overwritten in place, its old
+       tail kept until closed */
+    remove(new);
+    if (settings_write_config(new, options))
+        return true;
+
+    remove(new);
+    return false;
 }
 
 static void flush_global_status_callback(void)
@@ -715,7 +924,7 @@ static void flush_global_status_callback(void)
         DEBUGF("Writing system_status to disk\n");
         logf("Writing system_status to disk");
 
-        settings_write_config(RESUMEFILE_TEMP, SETTINGS_SAVE_RESUMEINFO);
+        settings_save_new(RESUMEFILE_NEW, SETTINGS_SAVE_RESUMEINFO);
     }
 }
 
@@ -726,7 +935,7 @@ static void flush_config_block_callback(void)
         DEBUGF("Writing changed user_settings to disk\n");
         logf("Writing changed user_settings to disk");
 
-        if (!settings_write_config(CONFIGFILE_TEMP, SETTINGS_SAVE_CHANGED))
+        if (!settings_save_new(CONFIGFILE_NEW, SETTINGS_SAVE_CHANGED))
         {
             user_settings_crc = 0;
             DEBUGF("Error failed to write settings to disk\n");
@@ -994,6 +1203,7 @@ void settings_apply(bool read_disk)
     storage_spindown(global_settings.disk_spindown);
 #endif
     set_poweroff_timeout(global_settings.poweroff);
+    m1x_wheel_apply(global_settings.m1x_wheel);   /* M1-XTP */
     if (global_settings.sleeptimer_on_startup)
         set_sleeptimer_duration(global_settings.sleeptimer_duration);
     set_keypress_restarts_sleep_timer(

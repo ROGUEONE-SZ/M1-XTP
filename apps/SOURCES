@@ -16,6 +16,18 @@ gesture.c
 #endif
 language.c
 main.c
+m1x_bootanim.c
+m1x_delete.c
+m1x_bootlog.c
+m1x_quick.c
+m1x_np.c
+m1x_coverwall.c
+m1x_search.c
+m1x_info.c
+m1x_busy.c
+m1x_m1.c
+m1x_clock.c
+m1x_daynight.c
 menu.c
 menus/menu_common.c
 menus/display_menu.c
@@ -43,6 +55,7 @@ menus/sound_menu.c
 menus/time_menu.c
 #endif
 misc.c
+crash_log.c
 open_plugin.c
 onplay.c
 playlist.c

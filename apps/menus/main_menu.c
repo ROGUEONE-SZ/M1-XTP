@@ -31,6 +31,16 @@
 #include "menu.h"
 #include "misc.h"
 #include "exported_menus.h"
+#include "tagcache.h"
+#include "m1x_delete.h" /* m1x_confirm */
+#include "dsp_proc_settings.h"
+#include "eq.h"
+#include "m1x_quick.h"
+#include "powermgmt.h"
+#include "tagcache.h"
+#include "m1x_bootanim.h" /* M1X_VERSION */
+#include "m1x_info.h"
+#include "m1x_busy.h"
 #include "tree.h"
 #include "storage.h"
 #ifdef HAVE_RECORDING
@@ -48,6 +58,7 @@
 #include "wps.h"
 #include "skin_buffer.h"
 #include "disk.h"
+#include "m1x_daynight.h"
 
 static const struct browse_folder_info config = {ROCKBOX_DIR, SHOW_CFG};
 static int show_info(void);
@@ -101,7 +112,7 @@ MENUITEM_FUNCTION_W_PARAM(save_theme_item, 0, ID2P(LANG_SAVE_THEME),
 MENUITEM_FUNCTION_W_PARAM(save_sound_item, 0, ID2P(LANG_SAVE_SOUND),
                           write_settings_file, (void*)SETTINGS_SAVE_SOUND,
                           NULL, Icon_NOICON);
-MENUITEM_FUNCTION(reset_settings_item, 0, ID2P(LANG_RESET),
+MENUITEM_FUNCTION(reset_settings_item, MENU_M1X_ACTS, ID2P(LANG_RESET),
                   reset_settings, NULL, Icon_NOICON);
 
 MAKE_MENU(manage_settings, ID2P(LANG_MANAGE_MENU), NULL, Icon_Config,
@@ -233,7 +244,7 @@ static int info_speak_item(int selected_item, void * data)
     {
         case INFO_VERSION: /* version */
             talk_id(LANG_VERSION, false);
-            talk_spell(rbversion, true);
+            talk_spell(M1X_VERSION, true);
         case INFO_VERSION_TITLE:  /*fallthrough*/
             break;
 
@@ -335,9 +346,6 @@ static int info_action_callback(int action, struct gui_synclist *lists)
 
     char s1[32];
     char s2[32];
-#if CONFIG_RTC
-    struct tm *tm;
-#endif
     if (action == ACTION_STD_CANCEL)
     {
         return action;
@@ -371,97 +379,146 @@ static int info_action_callback(int action, struct gui_synclist *lists)
 #endif
 /* Note: these need to be in the same order as enum infoscreenorder */
     simplelist_reset_lines();
-/* INFO_BATTERY */
-#if CONFIG_CHARGING == CHARGING_SIMPLE
-    /* Only know if plugged */
-    if (charger_inserted())
-        simplelist_setline(str(LANG_BATTERY_CHARGE));
+    /* M1-XTP: About shows only what matters: the version, how many songs,
+     * the battery and the storage. (Long-press-free; select refreshes.) */
+    simplelist_setline(M1X_VERSION);
+
+    struct tagcache_stat *tc = tagcache_get_stat();
+    if (tc && tc->ready)
+        simplelist_addline("Songs: %d", tc->total_entries);
     else
-#elif CONFIG_CHARGING >= CHARGING_MONITOR
-    /* Go by what power management reports */
+        simplelist_setline("Songs: being counted");
+
+#if CONFIG_CHARGING >= CHARGING_MONITOR
     if (charging_state())
-        simplelist_setline(str(LANG_BATTERY_CHARGE));
+        simplelist_addline("Battery: %d%%, charging", MAX(battery_level(), 0));
     else
-#endif /* CONFIG_CHARGING = */
+#endif
     if (battery_level() >= 0)
-        simplelist_addline(str(LANG_BATTERY_TIME),
-        battery_level(), battery_time() / 60, battery_time() % 60);
-    else
-        simplelist_setline("Battery n/a"); /* translating worth it? */
-
-/* INFO_BUFFER */
-    long kib = audio_buffer_size() >> 10; /* to KiB */
-    output_dyn_value(s1, sizeof(s1), kib, kibyte_units, 3, true);
-    simplelist_addline("%s %s", str(LANG_BUFFER_STAT), s1);
-
-#ifdef HAVE_RECORDING
-/* INFO_REC_DIR_TITLE*/
-    simplelist_setline(str(LANG_REC_DIR));
-/* INFO_REC_DIR */
-    simplelist_setline(global_settings.rec_directory);
-#endif
-
-/* INFO_ROOT_DIR_TITLE */
-    simplelist_setline(str(LANG_DISPLAY_FULL_PATH));
-/* INFO_ROOT_DIR */
-    simplelist_setline(root_realpath());
-/* INFO_VERSION_TITLE */
-    simplelist_setline(str(LANG_VERSION));
-/* INFO_VERSION */
-    simplelist_setline(rbversion);
-#if CONFIG_RTC
-
-    tm = get_time();
-    if (valid_time(tm))
     {
-/* INFO_DATE */
-        simplelist_addline("%s %d %d",
-            str(LANG_MONTH_JANUARY + tm->tm_mon),
-            tm->tm_mday,
-            tm->tm_year+1900);
-/* INFO_TIME */
-        simplelist_addline("%02d:%02d:%02d %s",
-            global_settings.timeformat == 0 ? tm->tm_hour :
-                 ((tm->tm_hour + 11) % 12) + 1,
-                 tm->tm_min,
-                 tm->tm_sec,
-                 global_settings.timeformat == 0 ? "" :
-                 tm->tm_hour>11 ? "P" : "A");
+        int mins = battery_time();
+        if (mins > 0)
+            simplelist_addline("Battery: %d%%, about %s left", battery_level(),
+                               m1x_hours(s1, sizeof s1, mins * 60L));
+        else
+            simplelist_addline("Battery: %d%%", battery_level());
     }
     else
-    {
-/* INFO_DATE */
-        simplelist_setline(str(LANG_UNKNOWN));
-/* INFO_TIME */
-        simplelist_setline("--:--:--");
-    }
-#endif
-/* INFO_DISK, capacity/free on internal */
+        simplelist_setline("Battery: unknown");
+    simplelist_addline("Played since last charge: %s",
+                       m1x_hours(s1, sizeof s1, global_status.m1x_played_charge));
+    simplelist_addline("Total time played: %s",
+                       m1x_hours(s1, sizeof s1, global_status.m1x_played_total));
+
     for (int i = 0; i < NUM_VOLUMES ; i++) {
         if (info->size[i]) {
             output_dyn_value(s1, sizeof s1, info->free[i], kibyte_units, 3, true);
             output_dyn_value(s2, sizeof s2, info->size[i], kibyte_units, 3, true);
-            simplelist_addline("%s %s/%s", str(info->name[i]), s1, s2);
-#ifdef HAVE_MULTIVOLUME
-        } else if (info->name[i]) {
-            simplelist_addline("%s %s", str(info->name[i]),
-                str(LANG_NOT_PRESENT));
-#endif
+            simplelist_addline("Storage: %s free of %s", s1, s2);
         }
     }
 
     return action;
 }
 
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+/* M1-XTP: About as an info card: the DJ Droid, the name and version on top,
+ * then the library, battery and storage. Refreshed every few seconds. */
+static long m1x_about_tick;
+static bool m1x_about_due(void)
+{
+    return TIME_AFTER(current_tick, m1x_about_tick + 5 * HZ);
+}
+
+static int m1x_count_tag(int tag)
+{   /* how many different albums / artists the database knows */
+    struct tagcache_search tcs;
+    char buf[TAGCACHE_BUFSZ];
+    int n = 0;
+    if (!tagcache_search(&tcs, tag))
+        return -1;
+    while (tagcache_get_next(&tcs, buf, sizeof buf))
+        if (tcs.result && tcs.result[0] && strcmp(tcs.result, UNTAGGED))
+            n++;
+    tagcache_search_finish(&tcs);
+    return n;
+}
+
+static int m1x_about(void)
+{
+    static int albums = -1, artists = -1;
+    char s1[32], s2[32];
+    struct info_data data;
+    while (1)
+    {
+        m1x_about_tick = current_tick;
+        refresh_data(&data);
+        struct m1x_info *c = m1x_info_begin("About");
+        strmemccpy(c->big, M1X_VERSION, sizeof c->big);
+        snprintf(c->sub, sizeof c->sub, "build %.7s", rbversion);
+        c->art = NULL;                             /* the DJ Droid */
+
+        struct tagcache_stat *tc = tagcache_get_stat();
+        if (tc && tc->ready)
+        {
+            if (albums < 0)
+            {
+                albums = m1x_count_tag(tag_album);
+                artists = m1x_count_tag(tag_artist);
+            }
+            m1x_info_add(c, "Songs", "%d", tc->total_entries);
+            if (albums >= 0)
+                m1x_info_add(c, "Albums", "%d", albums);
+            if (artists >= 0)
+                m1x_info_add(c, "Artists", "%d", artists);
+        }
+        else
+            m1x_info_add(c, "Songs", "being counted");
+
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+        if (charging_state())
+            m1x_info_add(c, "Battery", "%d%%, charging", MAX(battery_level(), 0));
+        else
+#endif
+        if (battery_level() >= 0)
+        {
+            int mins = battery_time();
+            if (mins > 0)
+                m1x_info_add(c, "Battery", "%d%% \xC2\xB7 %s left", battery_level(),
+                              m1x_hours(s1, sizeof s1, mins * 60L));
+            else
+                m1x_info_add(c, "Battery", "%d%%", battery_level());
+        }
+        m1x_info_add(c, "Played since charge", "%s",
+                      m1x_hours(s1, sizeof s1, global_status.m1x_played_charge));
+        m1x_info_add(c, "Total played", "%s",
+                      m1x_hours(s1, sizeof s1, global_status.m1x_played_total));
+        for (int i = 0; i < NUM_VOLUMES; i++)
+            if (data.size[i])
+            {
+                output_dyn_value(s1, sizeof s1, data.free[i], kibyte_units, 3, true);
+                output_dyn_value(s2, sizeof s2, data.size[i], kibyte_units, 3, true);
+                m1x_info_add(c, "Free", "%s of %s", s1, s2);
+            }
+        int r = m1x_info_show(c, m1x_about_due);
+        if (r != M1X_INFO_CHANGED)
+            return r == M1X_INFO_USB ? 1 : 0;
+    }
+}
+#endif
+
 static int show_info(void)
 {
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+    (void)info_speak_item;
+    return m1x_about();
+#endif
     struct info_data data = {.new_data = true };
     struct simplelist_info info;
     refresh_data(&data);
     simplelist_info_init(&info, str(LANG_ROCKBOX_INFO), 0, (void*)&data);
     simplelist_setline(str(LANG_WAIT)); /* set a line so list is not empty on load */
-    if(global_settings.talk_menu)
-         info.get_talk = info_speak_item;
+    /* M1-XTP: lines no longer match the spoken item order; no voice menus */
     info.action_callback = info_action_callback;
     return (simplelist_show_list(&info)) ? 1 : 0;
 }
@@ -506,7 +563,254 @@ MENUITEM_FUNCTION(main_menu_config_item, 0, ID2P(LANG_MAIN_MENU),
 /***********************************/
 /*    MAIN MENU                    */
 
-MAKE_MENU(main_menu_, ID2P(LANG_SETTINGS), NULL,
+/* M1-XTP: the iPod's Settings menu, in the plan's order. Everything else is
+ * set from M1-XTP Sync. The full stock menu stays as rockbox_settings_menu_,
+ * reachable only if the Mac app adds "rockbox_settings" to the main menu. */
+MENUITEM_SETTING(m1x_shuffle, &global_settings.playlist_shuffle, NULL);
+MENUITEM_SETTING(m1x_repeat, &global_settings.repeat_mode, NULL);
+/* M1-XTP: Volume Limit is a custom setting; the stock callback opens its value screen */
+extern int volume_limit_callback(int action, const struct menu_item_ex *this_item,
+                                 struct gui_synclist *this_list);
+MENUITEM_SETTING(m1x_volume_limit, &global_settings.volume_limit, volume_limit_callback);
+MENUITEM_SETTING(m1x_backlight, &global_settings.backlight_timeout, NULL);
+#ifdef HAVE_BACKLIGHT_BRIGHTNESS
+MENUITEM_SETTING(m1x_brightness, &global_settings.brightness, NULL);
+#endif
+#ifdef HAVE_HARDWARE_CLICK
+MENUITEM_SETTING(m1x_clicker, &global_settings.keyclick_hardware, NULL);
+#else
+MENUITEM_SETTING(m1x_clicker, &global_settings.keyclick, NULL);
+#endif
+
+/* M1-XTP: Equalizer works like the iPod's: a list of presets, the one in use ticked.
+ * Presets are /.rockbox/eqs/<Name>.cfg; "Off" turns the equalizer off. */
+static const char * const m1x_eq_names[] = {
+    "Off", "Acoustic", "Bass Booster", "Bass Reducer", "Classical", "Dance",
+    "Electronic", "Hip Hop", "Jazz", "Pop", "Rock", "Treble Booster", "Vocal Booster",
+    "Reset EQ",
+};
+#define M1X_EQ_COUNT ((int)ARRAYLEN(m1x_eq_names))
+#define M1X_EQ_RESET (M1X_EQ_COUNT - 1)
+
+static bool m1x_eq_is_current(int i)
+{
+    if (i == 0)
+        return !global_settings.eq_enabled;
+    if (i == M1X_EQ_RESET)
+        return false;
+    return global_settings.eq_enabled && !strcmp(global_settings.m1x_eq_preset, m1x_eq_names[i]);
+}
+
+static const char* m1x_eq_get_name(int i, void *data, char *buf, size_t len)
+{
+    (void)data; (void)buf; (void)len;
+    return (char *)m1x_eq_names[i];
+}
+
+static bool m1x_eq_ticked(int i, void *data)   /* the theme draws the tick */
+{
+    (void)data;
+    return m1x_eq_is_current(i);
+}
+
+static void m1x_eq_apply(void)
+{
+    dsp_set_eq_precut(global_settings.eq_precut);
+    for (int b = 0; b < EQ_NUM_BANDS; b++)
+        dsp_set_eq_coefs(b, &global_settings.eq_band_settings[b]);
+    dsp_eq_enable(global_settings.eq_enabled);
+    settings_save();
+}
+
+static void m1x_eq_choose(int i)
+{
+    if (i == 0)
+    {
+        global_settings.eq_enabled = false;
+        global_settings.m1x_eq_preset[0] = '\0';
+    }
+    else if (i == M1X_EQ_RESET)
+    {   /* flat bands, no cut, off */
+        for (int b = 0; b < EQ_NUM_BANDS; b++)
+            global_settings.eq_band_settings[b].gain = 0;
+        global_settings.eq_precut = 0;
+        global_settings.eq_enabled = false;
+        global_settings.m1x_eq_preset[0] = '\0';
+        m1x_eq_apply();
+        splash(HZ, "Equalizer reset");
+        return;
+    }
+    else
+    {
+        char path[MAX_PATH];
+        snprintf(path, sizeof path, ROCKBOX_DIR "/eqs/%s.cfg", m1x_eq_names[i]);
+        if (!settings_load_config(path, false))
+        {
+            splash(HZ*2, "This preset is missing");
+            return;
+        }
+        global_settings.eq_enabled = true;
+        strlcpy(global_settings.m1x_eq_preset, m1x_eq_names[i],
+                sizeof global_settings.m1x_eq_preset);
+    }
+    m1x_eq_apply();
+}
+
+static int m1x_eq_action(int action, struct gui_synclist *lists)
+{
+    if (action == ACTION_STD_OK)
+    {
+        m1x_eq_choose(gui_synclist_get_sel_pos(lists));
+        return ACTION_STD_CANCEL;      /* back to Settings, like the iPod */
+    }
+    return action;
+}
+
+static int m1x_equalizer(void)
+{
+    struct simplelist_info info;
+    simplelist_info_init(&info, "Equalizer", M1X_EQ_COUNT, NULL);
+    info.get_name = m1x_eq_get_name;
+    info.get_ticked = m1x_eq_ticked;
+    info.action_callback = m1x_eq_action;
+    info.selection = 0;
+    for (int i = 1; i < M1X_EQ_RESET; i++)
+        if (m1x_eq_is_current(i))
+            info.selection = i;
+    info.timeout = TIMEOUT_BLOCK;
+    simplelist_show_list(&info);
+    return 0;
+}
+MENUITEM_FUNCTION(m1x_eq_item, 0, "Equalizer", m1x_equalizer, NULL, Icon_NOICON);
+#ifdef HAVE_CROSSFADE
+MENUITEM_FUNCTION(m1x_xf_item, 0, "Crossfade", m1x_crossfade_screen, NULL, Icon_NOICON);
+#endif
+
+/* M1-XTP: "Themes": brand, style, then the colours; picking one applies it.
+ * Only M1-XTP's own "Style - Colour" files are listed (m1x_daynight.c). */
+static int m1x_browse_themes(void)
+{
+    m1x_themes_menu();
+    return 0;
+}
+MENUITEM_FUNCTION(m1x_themes_item, 0, "Themes", m1x_browse_themes,
+                  NULL, Icon_Wps);
+
+/* M1-XTP: Refresh Music Library: looks for new and removed songs now, with progress.
+ * Menu leaves the screen; the refresh carries on in the background. */
+static int m1x_refresh_library(void)
+{
+    if (!tagcache_m1x_busy())
+    {
+        if (tagcache_get_stat()->ready)
+            tagcache_update();
+        else
+            tagcache_rebuild();     /* no library yet: build one */
+    }
+    long start = current_tick;
+    bool seen = tagcache_m1x_busy();
+    for (;;)
+    {
+        if (tagcache_m1x_busy())
+            seen = true;
+        else if (seen || TIME_AFTER(current_tick, start + 5*HZ))
+            break;
+        struct tagcache_stat *st = tagcache_get_stat();
+        char line[48];
+        if (st->commit_step > 0)
+            m1x_busy("Saving the Music Library", "Menu leaves; it carries on",
+                      st->commit_step, TAG_COUNT);
+        else
+        {
+            snprintf(line, sizeof line, "%d files checked", st->processed_entries);
+            m1x_busy("Looking for new songs", line, 0, 0);
+        }
+        int action = get_action(CONTEXT_STD, HZ/20);
+        if (action == ACTION_STD_CANCEL || action == ACTION_STD_MENU)
+        {
+            splash(HZ*2, "It carries on in the background");
+            return 0;
+        }
+        if (default_event_handler(action) == SYS_USB_CONNECTED)
+            return 1;
+    }
+    struct tagcache_stat *st = tagcache_get_stat();
+    char line[32] = "";
+    if (st->ready && st->total_entries > 0)
+        snprintf(line, sizeof line, "%d songs", st->total_entries);
+    m1x_busy_now("Music Library is up to date", line[0] ? line : NULL, 1, 1);
+    m1x_chirp();
+    get_action(CONTEXT_STD, HZ * 2);      /* any button leaves sooner */
+    return 0;
+}
+MENUITEM_FUNCTION(m1x_refresh_item, MENU_M1X_ACTS, "Refresh Music Library", m1x_refresh_library,
+                  NULL, Icon_NOICON);
+
+/* M1-XTP: Restart and Shut Down, each with a Yes/No question (No selected).
+ * Both go through the normal clean shutdown: settings and the resume point are saved. */
+/* M1-XTP: while the database is being saved it cannot be stopped; wait for it
+ * with the droid instead of saying "not ready". Menu gives up the wait. */
+static bool m1x_wait_database(const char *then)
+{
+    while (tagcache_get_commit_step() > 0)
+    {
+        m1x_busy("Readying the database", then, tagcache_get_commit_step(), TAG_COUNT);
+        int action = get_action(CONTEXT_STD, HZ/20);
+        if (action == ACTION_STD_CANCEL || action == ACTION_STD_MENU)
+            return false;
+        if (default_event_handler(action) == SYS_USB_CONNECTED)
+            return false;
+    }
+    return true;
+}
+static int m1x_restart(void)
+{
+    if (m1x_confirm_ex("Restart M1-XTP?", "Music stops and M1-XTP starts again in a few seconds.", "Yes, restart") &&
+        m1x_wait_database("Then M1-XTP restarts by itself"))
+        sys_reboot();
+    return 0;
+}
+static int m1x_shut_down(void)
+{
+    if (m1x_confirm_ex("Shut down M1-XTP?", "Music stops and the iPod switches off. Any button turns it on.", "Yes, shut down") &&
+        m1x_wait_database("Then M1-XTP shuts down by itself"))
+        sys_poweroff();
+    return 0;
+}
+MENUITEM_FUNCTION(m1x_restart_item, MENU_M1X_ACTS, "Restart", m1x_restart, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_shutdown_item, MENU_M1X_ACTS, "Shut Down", m1x_shut_down, NULL, Icon_NOICON);
+
+MENUITEM_FUNCTION(m1x_set_playback, 0, "Playback", m1x_settings_playback, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_set_sound, 0, "Sound", m1x_settings_sound, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_set_display, 0, "Display", m1x_settings_display, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(m1x_set_power, 0, "Power & Controls", m1x_settings_power, NULL, Icon_NOICON);
+
+MAKE_MENU(main_menu_, ID2P(LANG_SETTINGS), NULL, Icon_Submenu_Entered,
+        &show_info_item,      /* About */
+        &m1x_shuffle,
+        &m1x_repeat,
+        &m1x_volume_limit,
+        &m1x_backlight,
+#ifdef HAVE_BACKLIGHT_BRIGHTNESS
+        &m1x_brightness,
+#endif
+        &m1x_themes_item,
+        &m1x_eq_item,
+#ifdef HAVE_CROSSFADE
+        &m1x_xf_item,
+#endif
+        &m1x_clicker,
+        &m1x_set_playback,
+        &m1x_set_sound,
+        &m1x_set_display,
+        &m1x_set_power,
+        &m1x_refresh_item,
+        &m1x_restart_item,
+        &m1x_shutdown_item,
+        &reset_settings_item  /* Reset All Settings */
+        );
+
+MAKE_MENU(rockbox_settings_menu_, ID2P(LANG_SETTINGS), NULL,
         Icon_Submenu_Entered,
         &sound_settings,
         &playback_settings,

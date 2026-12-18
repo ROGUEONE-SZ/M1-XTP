@@ -63,6 +63,9 @@ struct menu_func {
 #define MENU_EXITAFTERTHISMENU 0x40 /* do_menu() will exiting out of any    \
                                        menu item with this flag set */
 
+/* M1-XTP: the item acts right away (no chevron), e.g. Shuffle Songs, Restart */
+#define MENU_M1X_ACTS 0x800
+
 /* Flags for MT_FUNCTION_CALL */
 #define MENU_FUNC_USEPARAM 0x80
 #define MENU_FUNC_CHECK_RETVAL 0x100

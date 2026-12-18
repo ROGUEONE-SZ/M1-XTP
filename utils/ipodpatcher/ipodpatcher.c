@@ -1852,10 +1852,12 @@ int write_dos_partition_table(struct ipod_t* ipod)
     int i, n;
     uint32_t type;
 
-    /* Only support 512-byte sectors at the moment */
-    if ( ipod->sector_size != 512 )
+    /* 512-byte sectors, or 2048 as an iPod Video 5.5 reports under Apple's
+       software (M1-XTP). The table's values are in the disk's own sectors, as
+       read_partinfo reads them and Rockbox mounts them (it tries 1x, 2x, 4x) */
+    if ( ipod->sector_size != 512 && ipod->sector_size != 2048 )
     {
-        fprintf(stderr,"[ERR]  Only iPods with 512 bytes per sector are supported.\n");
+        fprintf(stderr,"[ERR]  Only iPods with 512 or 2048 bytes per sector are supported.\n");
         return -1;
     }
     if(ipod->sectorbuf == NULL) {

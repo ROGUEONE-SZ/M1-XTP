@@ -363,14 +363,17 @@ static struct tcramcache
     int handle;                       /* buffer handle */
 } tcramcache;
 
+/* M1-XTP: never pin a freed buffer (handle 0 panics: "invalid handle pin: 0") */
 static inline void tcrc_buffer_lock(void)
 {
-    core_pin(tcramcache.handle);
+    if (tcramcache.handle > 0)
+        core_pin(tcramcache.handle);
 }
 
 static inline void tcrc_buffer_unlock(void)
 {
-    core_unpin(tcramcache.handle);
+    if (tcramcache.handle > 0)
+        core_unpin(tcramcache.handle);
 }
 
 #else /* ndef HAVE_TC_RAMCACHE */
@@ -3380,6 +3383,9 @@ static int build_index(int index_type, struct tagcache_header *h, int tmpfd)
     return 1;
 }
 
+/* M1-XTP: entries marked deleted since the last commit */
+static unsigned long m1x_tc_deletions;
+
 static bool commit(void)
 {
     struct tagcache_header tch;
@@ -3393,6 +3399,7 @@ static bool commit(void)
 #ifdef HAVE_TC_RAMCACHE
     bool ramcache_buffer_stolen = false;
 #endif
+    bool m1x_buffer_taken = false;
     logf("committing tagcache");
 
     while (write_lock)
@@ -3434,6 +3441,18 @@ static bool commit(void)
     if (tch.entry_count == 0)
         logf("nothing to commit");
 
+    /* M1-XTP: nothing new and nothing deleted: leave the database alone. Stock
+     * Rockbox committed anyway on every boot, which borrowed (and then rebuilt)
+     * the folder cache and bumped the commit id, so Album Flow re-checked its
+     * album list on every start. */
+    if (tch.entry_count == 0 && m1x_tc_deletions == 0 && check_all_headers())
+    {
+        close(tmpfd);
+        remove_db_file(TAGCACHE_FILE_TEMP);
+        tagcache_commit_finalize();
+        return true;
+    }
+
     /* Fully initialize existing headers (if any) before going further. */
     tc_stat.ready = check_all_headers();
 
@@ -3463,7 +3482,7 @@ static bool commit(void)
 #endif /* HAVE_DIRCACHE */
 
 #ifdef HAVE_TC_RAMCACHE
-    if (tempbuf_size == 0 && tc_stat.ramcache_allocated > 0)
+    if (tempbuf_size == 0 && tc_stat.ramcache_allocated > 0 && tcramcache.handle > 0)
     {
         tcrc_buffer_lock();
         tempbuf = (char *)(tcramcache.hdr + 1);
@@ -3480,6 +3499,27 @@ static bool commit(void)
         tempbuf_size &= ~0x03;
     }
 #endif /*defined(PLUGIN)*/
+
+#if defined(SIMULATOR) && !defined(__PCTOOL__) && !defined(PLUGIN)
+    /* M1-XTP: the simulator has no directory cache to borrow from, so the commit would
+       wait for the next start. Only there, ask for a block (the playback buffer gives
+       some back). The iPod borrows the directory cache's memory above. */
+    if (tempbuf_size == 0)
+    {
+        static const size_t sizes[] = { 4u << 20, 2u << 20, 1u << 20, 512u << 10 };
+        for (size_t k = 0; k < ARRAYLEN(sizes) && tempbuf_size == 0; k++)
+        {
+            int h = core_alloc_ex(sizes[k], &buflib_ops_locked);
+            if (h > 0)
+            {
+                tempbuf_handle = h;
+                tempbuf = core_get_data(h);
+                tempbuf_size = sizes[k];
+                m1x_buffer_taken = true;
+            }
+        }
+    }
+#endif
 
     /* And finally fail if there are no buffers available. */
     if (tempbuf_size == 0)
@@ -3549,6 +3589,7 @@ static bool commit(void)
             + tch.datasize;
         tcmh.dirty = false;
         tcmh.commitid++;
+        m1x_tc_deletions = 0;
 
         lseek(masterfd, 0, SEEK_SET);
         write_master_header(masterfd, &tcmh);
@@ -3585,6 +3626,9 @@ commit_error:
 #endif /* HAVE_TC_RAMCACHE */
 
     read_lock--;
+
+    if (m1x_buffer_taken)
+        free_tempbuf();
 
 #ifdef HAVE_DIRCACHE
     /* Resume the dircache, if we stole the buffer. */
@@ -4121,6 +4165,7 @@ static bool delete_entry(long idx_id)
         logf("delete_entry(): write_error #1");
         goto cleanup;
     }
+    m1x_tc_deletions++;   /* M1-XTP: the next commit must bump the commit id */
 
     /* Now check which tags are no longer in use (if any) */
     for (tag = 0; tag < TAG_COUNT; tag++)
@@ -4256,6 +4301,96 @@ static bool delete_entry(long idx_id)
     return false;
 }
 
+/* M1-XTP: forget one file at once, after it was deleted on the iPod. Marks it deleted
+ * in the database on disk (as the library update would) and in the RAM copy, and
+ * blanks names no other song uses (an album with no songs left), so the lists drop
+ * it straight away instead of after the next start. */
+/* M1-XTP: true while the library is being checked for new and removed songs */
+static volatile bool m1x_library_busy = false;
+bool tagcache_m1x_busy(void)
+{
+    return m1x_library_busy;
+}
+
+long tagcache_m1x_commitid(void)
+{
+    return current_tcmh.commitid;
+}
+
+/* the database entry of a file (-1: none, or the database isn't ready) */
+long tagcache_m1x_find(const char *filename)
+{
+    struct tagcache_search tcs;
+    if (!tagcache_find_index(&tcs, filename))
+        return -1;
+    long idx_id = tcs.idx_id;
+    tagcache_search_finish(&tcs);
+    return idx_id;
+}
+
+/* true while a delete must wait: the library check or a commit is changing the
+ * database (both rewrite the files a delete would change) */
+bool tagcache_m1x_locked(void)
+{
+    return m1x_library_busy || tc_stat.commit_step > 0 || !tc_stat.ready
+        || write_lock;
+}
+
+bool tagcache_m1x_forget_idx(long idx_id)
+{
+    if (idx_id < 0 || tagcache_m1x_locked())
+        return false;
+    bool ok = delete_entry(idx_id);
+#ifdef HAVE_TC_RAMCACHE
+    if (ok && tc_stat.ramcache && idx_id < current_tcmh.tch.entry_count)
+    {
+        tcrc_buffer_lock();
+        struct index_entry *me = &tcramcache.hdr->indices[idx_id];
+        me->flag |= FLAG_DELETED;
+        /* names no other song uses any more are blanked: one pass over the
+         * songs for all tags at once, stopping when each is known to be used */
+        long seek[TAG_COUNT];
+        bool used[TAG_COUNT];
+        int left = 0;
+        for (int tag = 0; tag < TAG_COUNT; tag++)
+        {
+            used[tag] = TAGCACHE_IS_NUMERIC(tag) || tag == tag_filename;
+            seek[tag] = me->tag_seek[tag];
+            if (!used[tag])
+                left++;
+        }
+        for (int i = 0; i < current_tcmh.tch.entry_count && left > 0; i++)
+        {
+            struct index_entry *e = &tcramcache.hdr->indices[i];
+            if (e->flag & FLAG_DELETED)
+                continue;
+            for (int tag = 0; tag < TAG_COUNT; tag++)
+                if (!used[tag] && e->tag_seek[tag] == seek[tag])
+                {
+                    used[tag] = true;
+                    left--;
+                }
+        }
+        for (int tag = 0; tag < TAG_COUNT; tag++)
+        {
+            if (used[tag])
+                continue;
+            struct tagfile_entry *ep =
+                (struct tagfile_entry *)&tcramcache.hdr->tags[tag][seek[tag]];
+            if (ep->tag_length > 0)
+                ep->tag_data[0] = '\0';
+        }
+        tcrc_buffer_unlock();
+    }
+#endif
+    return ok;
+}
+
+bool tagcache_m1x_forget(const char *filename)
+{
+    return tagcache_m1x_forget_idx(tagcache_m1x_find(filename));
+}
+
 /**
  * Returns true if there is an event waiting in the queue
  * that requires the current operation to be aborted.
@@ -4265,6 +4400,9 @@ static bool check_event_queue(void)
 #ifndef __PCTOOL__
     struct queue_event ev;
 
+    /* M1-XTP: a USB connect anywhere in the queue, not only at its head */
+    if (queue_peek_ex(&tagcache_queue, &ev, 0, QPEEK_FILTER1(SYS_USB_CONNECTED)))
+        return true;
     if(!queue_peek(&tagcache_queue, &ev))
         return false;
 
@@ -4451,6 +4589,30 @@ static bool tagcache_dumpsave(void)
 }
 #endif /* HAVE_EEPROM_SETTINGS */
 
+#ifdef HAVE_DIRCACHE
+/* M1-XTP: dircache_wait(), but a USB connect (or a stop) ends the wait. The
+ * directory cache scans the whole disk after every start and every database
+ * save (a minute or more on the hard disk); this thread waited for it without
+ * answering USB, so the computer got no disk until the scan was done. */
+static bool m1x_dircache_wait(void)
+{
+    struct dircache_info info;
+    while (true)
+    {
+        dircache_get_info(&info);
+        if (info.status != DIRCACHE_SCANNING)
+        {
+            dircache_wait();          /* finishing up (or not running): short */
+            return true;
+        }
+        if (check_event_queue())
+            return false;
+        sleep(HZ/10);
+    }
+}
+#endif
+
+static bool m1x_ramload_cut;    /* the RAM load stopped for USB: not a fault */
 static bool do_load_ramcache(void)
 {
     /* DEBUG: After tagcache commit and dircache rebuild, hdr-sturcture
@@ -4461,8 +4623,12 @@ static bool do_load_ramcache(void)
     int fd;
 
 #ifdef HAVE_DIRCACHE
-    /* Wait for any in-progress dircache build to complete */
-    dircache_wait();
+    /* Wait for any in-progress dircache build to complete (USB ends it) */
+    if (!m1x_dircache_wait())
+    {
+        m1x_ramload_cut = true;
+        return false;
+    }
 #endif /* HAVE_DIRCACHE */
 
     logf("loading tagcache to ram...");
@@ -4734,8 +4900,10 @@ static bool check_deleted_file_refs(void)
 #if defined(HAVE_DIRCACHE)
         if (global_settings.dircache)
         {
-            /* Wait for any in-progress dircache build to complete */
-            dircache_wait();
+            /* Wait for any in-progress dircache build to complete (USB
+             * ends it: the loop then stops at its event check) */
+            if (!m1x_dircache_wait())
+                break;
 
             int rc_cache = dircache_search(DCS_STORAGE_PATH, NULL, buf);
             logf("dircache search returned: %d", rc_cache);
@@ -5017,7 +5185,8 @@ void do_tagcache_build(const char *path[])
     processed_dir_count = 0;
 
 #ifdef HAVE_DIRCACHE
-    dircache_wait();
+    if (!m1x_dircache_wait())
+        return;                   /* USB or a stop came first */
 #endif
 
     logf("updating tagcache");
@@ -5227,8 +5396,14 @@ static void load_ramcache(void)
     cpu_boost(true);
 
     /* At first we should load the cache (if exists). */
+    m1x_ramload_cut = false;
     tc_stat.ramcache = do_load_ramcache();
 
+    if (!tc_stat.ramcache && m1x_ramload_cut)
+    {   /* stopped for USB: keep the buffer, load again after (Q_START_SCAN) */
+        cpu_boost(false);
+        return;
+    }
     if (!tc_stat.ramcache)
     {
         /* If loading failed, it must indicate some problem with the db
@@ -5237,7 +5412,12 @@ static void load_ramcache(void)
         tcramcache.hdr = NULL;
         int handle = tcramcache.handle;
         tcramcache.handle = 0;
-        core_free(handle);
+        /* M1-XTP: the buffer is gone, so say so: a later commit otherwise
+         * borrows it as scratch space (ramcache_allocated > 0) and panics */
+        tc_stat.ramcache_allocated = 0;
+        tc_stat.ramcache_used = 0;
+        if (handle > 0)
+            core_free(handle);
     }
 
     cpu_boost(false);
@@ -5265,6 +5445,9 @@ static bool NO_INLINE db_file_exists(const char* filename)
     return file_exists(buf);
 }
 
+/* M1-XTP: an interrupted database update finished at start-up (boot log), ms; -1 none */
+long m1x_tc_boot_commit_ms = -1;
+
 static void tagcache_thread(void)
 {
     struct queue_event ev;
@@ -5274,7 +5457,9 @@ static void tagcache_thread(void)
      * the changes first in foreground. */
     if (db_file_exists(TAGCACHE_FILE_TEMP))
     {
-#if !(defined(__APPLE__) && (CONFIG_PLATFORM & PLATFORM_SDL))
+#if 0 /* M1-XTP: no "update the database?" prompt at start-up. It waited 5 s
+       * (yes after the wait anyway) and drew from this thread while the start-up
+       * animation and the skins were drawing: just finish the update. */
         static const char *lines[] = {ID2P(LANG_TAGCACHE_BUSY),
                                       ID2P(LANG_TAGCACHE_UPDATE)};
         static const struct text_message message = {lines, 2};
@@ -5283,9 +5468,11 @@ static void tagcache_thread(void)
                                     &message, NULL, NULL) == YESNO_YES)
 #endif
         {
+            long t = current_tick;
             allocate_tempbuf();
             commit();
             free_tempbuf();
+            m1x_tc_boot_commit_ms = (current_tick - t) * (1000 / HZ);
         }
     }
 
@@ -5338,6 +5525,7 @@ static void tagcache_thread(void)
              */
             case Q_REBUILD:
             case Q_UPDATE:
+                m1x_library_busy = true;
 #ifdef HAVE_TC_RAMCACHE
                 free_ramcache();
 #endif
@@ -5357,22 +5545,82 @@ static void tagcache_thread(void)
                     load_ramcache();
                 }
 #endif
+                m1x_library_busy = false;
                 break;
 
             case Q_START_SCAN:
                 check_done = false;
                 /* fallthrough */
             case SYS_TIMEOUT:
+#ifdef HAVE_TC_RAMCACHE
+                /* M1-XTP: the database leaves RAM for a scan and needs room to
+                 * come back; with the music buffer full it may not have found
+                 * any. Try again once a minute, only with no music (making
+                 * room shrinks the music buffer). */
+                if (check_done && tc_stat.ready && global_settings.tagcache_ram &&
+                    !tc_stat.ramcache && !m1x_library_busy && !audio_status())
+                {
+                    static long m1x_ram_retry;
+                    if (!m1x_ram_retry || TIME_AFTER(current_tick, m1x_ram_retry))
+                    {
+                        m1x_ram_retry = current_tick + 60 * HZ;
+                        load_ramcache();
+                        int fd = open("/.m1xtp/db-log.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
+                        if (fd >= 0)
+                        {
+                            fdprintf(fd, "ram retry %s ram_kb=%ld\n",
+                                     tc_stat.ramcache ? "loaded" : "no-room",
+                                     (long)(tc_stat.ramcache_allocated / 1024));
+                            close(fd);
+                        }
+                    }
+                }
+#endif
                 if (check_done || !tc_stat.ready)
                     break ;
 
-                if (global_settings.tagcache_autoupdate)
+                /* M1-XTP: the whole-disk scan runs only when files may have
+                 * changed: after a USB session (the Mac or Finder copied
+                 * something; usb_screen.c leaves M1X_RESCAN_FILE) or when the
+                 * last scan was cut short. It ran after every start before,
+                 * minutes on the hard disk, and kept the database busy when
+                 * the iPod was plugged in or restarted. */
+                if (global_settings.tagcache_autoupdate && file_exists(M1X_RESCAN_FILE))
                 {
+                    long t0 = current_tick;
+                    m1x_library_busy = true;
 #ifdef HAVE_TC_RAMCACHE
                     free_ramcache();
 #endif /* HAVE_RC_RAMCACHE */
                     check_deleted_file_refs();
                     tagcache_build();
+                    bool done = !check_event_queue();  /* finished, not stopped */
+                    if (done)
+                        remove(M1X_RESCAN_FILE);
+                    long scan_ms = (current_tick - t0) * (1000 / HZ);
+                    long t1 = current_tick;
+#ifdef HAVE_TC_RAMCACHE
+                    if (global_settings.tagcache_ram)
+                        load_ramcache();
+#endif
+                    /* and whether the database came back into RAM after it
+                     * (it is freed for the scan; it needs room again) */
+                    int fd = open("/.m1xtp/db-log.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
+                    if (fd >= 0)
+                    {
+                        fdprintf(fd, "scan ms=%ld songs=%ld %s"
+#ifdef HAVE_TC_RAMCACHE
+                                 " ram=%s ram_kb=%ld ram_load_ms=%ld"
+#endif
+                                 "\n", scan_ms,
+                                 (long)tc_stat.processed_entries, done ? "done" : "stopped (USB or shutdown)"
+#ifdef HAVE_TC_RAMCACHE
+                                 , tc_stat.ramcache ? "loaded" : (tc_stat.ramcache_allocated ? "not-loaded" : "no-room"),
+                                 (long)(tc_stat.ramcache_allocated / 1024), (current_tick - t1) * (1000 / HZ)
+#endif
+                                 );
+                        close(fd);
+                    }
                 }
 #ifdef HAVE_TC_RAMCACHE
                 if (global_settings.tagcache_ram)
@@ -5382,6 +5630,7 @@ static void tagcache_thread(void)
 #endif /* HAVE_RC_RAMCACHE */
 
                 logf("tagcache check done");
+                m1x_library_busy = false;
 
                 check_done = true;
                 break ;

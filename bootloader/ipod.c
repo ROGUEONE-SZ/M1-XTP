@@ -333,13 +333,16 @@ void* main(void)
 
     btn=key_pressed();
 
+    /* M1-XTP: quiet start (no Rockbox text) unless RIGHT is held;
+     * errors still show, as fatal_error() updates the screen itself */
+    verbose = false;
     /* Enable bootloader messages */
     if (btn==BUTTON_RIGHT)
         verbose = true;
 
     lcd_setfont(FONT_SYSFIXED);
 
-    printf("Rockbox boot loader");
+    printf("M1-XTP boot loader");
     printf("Version: %s", rbversion);
     printf("IPOD version: 0x%08x", IPOD_HW_REVISION);
 

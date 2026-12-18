@@ -18,6 +18,10 @@
  * KIND, either express or implied.
  *
  ****************************************************************************/
+#include "config.h"
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+#include "m1x_busy.h"
+#endif
 #include "stdarg.h"
 #include "string.h"
 #include "rbunicode.h"
@@ -375,6 +379,40 @@ void splashf(int ticks, const char *fmt, ...)
     /* If fmt is a lang ID then get the corresponding string (which
        still might contain % place holders). */
     fmt = P2STR((unsigned char *)fmt);
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+    if (ticks == 0 || m1x_busy_recent())
+    {   /* M1-XTP: a "please wait" message (or one right after it, like "Settings
+         * loaded" after "Loading..."): the droid at work. (no time limit): the droid at work.
+         * Battery warnings and "[title]" notes stay plain boxes. */
+        char text[128];
+        va_start(ap, fmt);
+        vsnprintf(text, sizeof text, fmt, ap);
+        va_end(ap);
+        const char *low = str(LANG_WARNING_BATTERY_LOW), *empty = str(LANG_WARNING_BATTERY_EMPTY);
+        if (text[0] != '[' && strncmp(text, low, strlen(low)) && strncmp(text, empty, strlen(empty)))
+        {
+            char *note = strchr(text, '\n');
+            if (!note && (note = strstr(text, " (")))
+            {
+                *note++ = '\0';
+                note++;
+                char *end = strrchr(note, ')');
+                if (end)
+                    *end = '\0';
+            }
+            else if (note)
+                *note++ = '\0';
+            m1x_busy_hold(text, note);
+            if (ticks)
+            {
+                sleep(ticks);
+                m1x_busy_release();
+            }
+            return;
+        }
+    }
+    m1x_busy_release();
+#endif
     FOR_NB_SCREENS(i)
     {
         struct screen * screen = &(screens[i]);
@@ -404,6 +442,28 @@ void splash_progress_set_delay(long delay_ticks)
 void splash_progress(int current, int total, const char *fmt, ...)
 {
     va_list ap;
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+    {   /* M1-XTP: the droid at work; "(Menu to stop)" style notes go on line two */
+        if (current < total && TIME_BEFORE(current_tick, progress_next_tick))
+            return;
+        progress_next_tick = current_tick + HZ/20;
+        char text[96];
+        va_start(ap, fmt);
+        vsnprintf(text, sizeof text, P2STR((unsigned char *)fmt), ap);
+        va_end(ap);
+        char *note = strstr(text, " (");
+        if (note)
+        {
+            *note = '\0';
+            note += 2;
+            char *end = strrchr(note, ')');
+            if (end)
+                *end = '\0';
+        }
+        m1x_busy_now(text, note, current, total);
+        return;
+    }
+#endif
     int vp_flag = VP_FLAG_VP_DIRTY;
     /* progress update tick */
     long now = current_tick;

@@ -197,6 +197,20 @@ static enum themable_icons  menu_get_icon(int selected_item, void * data)
     return menu_icon;
 }
 
+/* M1-XTP: submenus, settings (they open a choice) and screens open something;
+ * string lists (choices) and items flagged MENU_M1X_ACTS act right away */
+static bool menu_get_opens(int selected_item, void * data)
+{
+    const struct menu_item_ex *menu = (const struct menu_item_ex *)data;
+    int type = (menu->flags&MENU_TYPE_MASK);
+    if (type == MT_RETURN_ID)
+        return false;
+    selected_item = get_menu_selection(selected_item, menu);
+    if (type == MT_MENU)
+        menu = menu->submenus[selected_item];
+    return !(menu->flags & MENU_M1X_ACTS);
+}
+
 static char* init_title(const struct menu_item_ex *menu, int *icon,
                         char* buf, size_t buf_sz)
 {
@@ -268,6 +282,7 @@ static int init_menu_lists(const struct menu_item_ex *menu,
     title = init_title(menu, &icon, buf, buf_sz);
     gui_synclist_set_title(lists, title, icon);
     gui_synclist_set_icon_callback(lists, global_settings.show_icons?menu_get_icon:NULL);
+    gui_synclist_set_opens_callback(lists, menu_get_opens);
     if(global_settings.talk_menu)
         gui_synclist_set_voice_callback(lists, talk_menu_item);
     gui_synclist_set_nb_items(lists,current_subitems_count);

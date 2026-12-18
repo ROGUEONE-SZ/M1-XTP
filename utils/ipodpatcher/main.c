@@ -593,16 +593,46 @@ int main(int argc, char* argv[])
                         return IPOD_CANNOT_REOPEN;
                     }
 
+                    /* M1-XTP: stop at the first failure (formatting after a
+                       failed table write left the disk half converted), and
+                       say so in the exit status */
                     if (write_dos_partition_table(&ipod) < 0) {
                         fprintf(stderr,"[ERR]  Partition conversion failed.\n");
+                        ipod_close(&ipod);
+                        return IPOD_PARTITION_ERROR;
+                    }
+
+                    /* the Apple partition map's entries (the sectors before
+                       the firmware partition) are cleared, so nothing reads the
+                       disk as Mac-formatted any more */
+                    if (ipod.pinfo[0].start > 1) {
+                        unsigned long s1;
+                        memset(ipod.sectorbuf, 0, ipod.sector_size);
+                        for (s1 = 1; s1 < ipod.pinfo[0].start; s1++) {
+                            if (ipod_seek(&ipod, (uint64_t)s1 * ipod.sector_size) < 0 ||
+                                ipod_write(&ipod, ipod.sector_size) < 0) {
+                                fprintf(stderr,"[ERR]  Clearing the Apple partition map failed.\n");
+                                ipod_close(&ipod);
+                                return IPOD_PARTITION_ERROR;
+                            }
+                        }
                     }
 
                     if (format_partition(&ipod,1) < 0) {
                         fprintf(stderr,"[ERR]  Format failed.\n");
+                        ipod_close(&ipod);
+                        return IPOD_PARTITION_ERROR;
                     }
                 } else {
                     fprintf(stderr,"[INFO] Format cancelled.\n");
+                    ipod_close(&ipod);
+                    return IPOD_WRONG_ARGUMENTS;
                 }
+            } else {
+                /* no answer at all: nothing was done, and that is a failure */
+                fprintf(stderr,"[INFO] Format cancelled (no answer).\n");
+                ipod_close(&ipod);
+                return IPOD_WRONG_ARGUMENTS;
             }
         }
     }

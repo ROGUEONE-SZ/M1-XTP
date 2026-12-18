@@ -351,11 +351,14 @@ static int nand_wait_ready(void)
     return status < 0 ? NAND_ERR_READY_CMD : 0;
 }
 
-int nand_reset(uint32_t bank)
+/* One RESET of a bank, after clearing what the controller may still hold:
+ * a restart by Apple's firmware resets the SoC but not the chip, and leaves
+ * stale status bits and FIFO contents behind. */
+static int nand_reset_once(uint32_t bank, unsigned long wait_us)
 {
-    clockgate_enable(CLOCKGATE_NAND, true);
-    clockgate_enable(CLOCKGATE_NANDECC, true);
-    nand_gpio_config();
+    FMCTRL1 = FMCTRL1_CLEARWFIFO | FMCTRL1_CLEARRFIFO;
+    nand_clear_status();
+    FMADDR2 = 0;
 
     nand_set_fmctrl0(bank);
     if (nand_send_cmd(NAND_CMD_RESET))
@@ -363,8 +366,44 @@ int nand_reset(uint32_t bank)
 
     /* Wait out tRST as well: the old ready wait could not tell when the
      * chip had left reset. */
-    udelay(5000);
+    udelay(wait_us);
     return nand_wait_ready();
+}
+
+static void nand_power_pins(void)
+{
+    clockgate_enable(CLOCKGATE_NAND, true);
+    clockgate_enable(CLOCKGATE_NANDECC, true);
+    nand_gpio_config();
+}
+
+int nand_reset(uint32_t bank)
+{
+    nand_power_pins();
+    return nand_reset_once(bank, 5000);
+}
+
+/* The first bank at start-up. After Apple's firmware restarted itself the
+ * chip once failed its READ STATUS here ("Storage error: -3") until a
+ * MENU+SELECT reset; try again, with longer waits, before giving up. */
+static int nand_reset_first(void)
+{
+    static const unsigned long waits[] = { 5000, 20000, 100000 };
+    unsigned int i;
+    int rc = 0;
+
+    nand_power_pins();
+    for (i = 0; i < ARRAYLEN(waits); i++)
+    {
+        rc = nand_reset_once(0, waits[i]);
+        if (!rc)
+        {
+            if (i)
+                logf("nand: bank 0 answered on try %u", i + 1);
+            return 0;
+        }
+    }
+    return rc;
 }
 
 /* Read the first four ID bytes of the bank selected by the last
@@ -1042,7 +1081,7 @@ static int nand_init_chip(void)
     nand_banks = 0;
     nand_chip = NULL;
 
-    rc = nand_reset(0);
+    rc = nand_reset_first();
     if (rc)
     {
         logf("nand: reset failed (%d)", rc);

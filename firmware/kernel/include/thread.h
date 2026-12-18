@@ -171,6 +171,10 @@ unsigned int switch_core(unsigned int new_core);
 /* Return the id of the calling thread. */
 unsigned int thread_self(void);
 
+/* The calling thread's name as it was created, NULL for none: valid while
+   that thread runs (RockWheel 8b55f723) */
+const char * thread_self_name(void);
+
 /* Debugging info - only! */
 #if NUM_CORES > 1
 struct core_debug_info

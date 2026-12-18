@@ -45,7 +45,7 @@ static const char* vol_limit_format(char* buffer, size_t buffer_size, int value,
     return buffer;
 }
 
-static int volume_limit_callback(int action,
+int volume_limit_callback(int action,   /* M1-XTP: also used by the Settings menu */
                                  const struct menu_item_ex *this_item,
                                  struct gui_synclist *this_list)
 {
@@ -231,6 +231,7 @@ static int timestretch_callback(int action,
 #ifdef AUDIOHW_HAVE_EQ
 #endif /* AUDIOHW_HAVE_EQ */
 
+extern const struct menu_item_ex m1x_eq_item; /* M1-XTP: main_menu.c */
 MAKE_MENU(sound_settings, ID2P(LANG_SOUND_SETTINGS), NULL, Icon_Audio,
           &volume
           ,&volume_limit
@@ -262,7 +263,7 @@ MAKE_MENU(sound_settings, ID2P(LANG_SOUND_SETTINGS), NULL, Icon_Audio,
 #ifdef AUDIOHW_HAVE_POWER_MODE
           ,&power_mode
 #endif
-          ,&crossfeed_menu, &equalizer_menu, &dithering_enabled
+          ,&crossfeed_menu, &m1x_eq_item /* M1-XTP: preset list, no band screens */, &dithering_enabled
           ,&surround_menu, &pbe_menu, &afr_enabled
 #ifdef HAVE_PITCHCONTROL
           ,&timestretch_enabled

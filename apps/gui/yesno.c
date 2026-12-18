@@ -31,6 +31,8 @@
 #include "splash.h"
 #include "backlight.h"
 #include "statusbar-skinned.h"
+#include "string-extra.h"
+#include "m1x_busy.h"
 
 struct gui_yesno
 {
@@ -215,12 +217,90 @@ static void gui_yesno_ui_update(unsigned short id, void *event_data, void *user_
  *  yes_message - displayed when YESNO_YES is choosen
  *   no_message - displayed when YESNO_NO is choosen
 */
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+/* M1-XTP: every Yes/No question is a card (m1x_busy.c). Questions that lose
+ * something start on Keep with the action in red; everyday ones start on Yes. */
+/* the action a question that loses something would take, or NULL if it's an
+ * everyday question */
+static const char *m1x_yesno_destructive(const struct text_message *m)
+{
+    static const struct { int id; const char *verb; } acts[] = {
+        { LANG_RESET, "Reset" },
+        { LANG_REALLY_OVERWRITE, "Overwrite" },
+        { LANG_REMOVE_QUEUED_TRACKS, "Remove" },
+        { LANG_WARN_ERASEDYNPLAYLIST_PROMPT, "Erase" },
+        { LANG_CLEAR_ALL, "Clear all" },
+        { LANG_CLEAR_TIME, "Clear" },
+#if CONFIG_TUNER
+        { LANG_FM_CLEAR_PRESETS, "Clear" },
+#endif
+        { LANG_ARE_YOU_SURE, "Yes" },     /* last: a more specific verb wins */
+    };
+    for (unsigned k = 0; k < ARRAYLEN(acts); k++)
+        for (int l = 0; l < m->nb_lines; l++)
+            if (P2ID((const unsigned char *)m->message_lines[l]) == acts[k].id)
+                return acts[k].verb;
+    return NULL;
+}
+
+static enum yesno_res m1x_yesno(int ticks, enum yesno_res tmo_default_res,
+                                 const char *title, const struct text_message *m,
+                                 const struct text_message *yes_message,
+                                 const struct text_message *no_message)
+{
+    char head[96] = "", detail[160] = "";
+    int first = 0;
+    const char *l0 = m->nb_lines > 0 ? P2STR((const unsigned char *)m->message_lines[0]) : "";
+    if (m->nb_lines > 1 && P2ID((const unsigned char *)m->message_lines[0]) == LANG_ARE_YOU_SURE)
+    {   /* "Are you sure?" / "Reset": the thing is the title */
+        strlcpy(head, P2STR((const unsigned char *)m->message_lines[1]), sizeof head);
+        if (head[0] && head[strlen(head) - 1] != '?')
+            strlcat(head, "?", sizeof head);
+        strlcpy(detail, "This can't be undone.", sizeof detail);
+        first = 2;
+    }
+    else
+    {
+        strlcpy(head, title && *title ? title : l0, sizeof head);
+        first = title && *title ? 0 : 1;
+    }
+    for (int l = first; l < m->nb_lines; l++)
+    {
+        const char *t = P2STR((const unsigned char *)m->message_lines[l]);
+        if (!t || !*t || t[0] == '#')
+            continue;
+        if (detail[0])
+            strlcat(detail, " ", sizeof detail);
+        strlcat(detail, t, sizeof detail);
+    }
+    const char *verb = m1x_yesno_destructive(m);
+    bool destructive = verb != NULL;
+    bool action_first = tmo_default_res == YESNO_YES ? true
+                      : tmo_default_res == YESNO_NO ? false : !destructive;
+    int timeout = (ticks >= HZ && tmo_default_res != YESNO_TMO) ? ticks : 0;
+    int r = m1x_card(head, detail, destructive ? verb : "Yes", destructive ? "Keep" : "No",
+                      destructive, action_first, timeout,
+                      tmo_default_res == YESNO_YES ? 1 : 0);
+    if (r < 0)
+        return YESNO_USB;
+    /* what happened, after a yes; a cancel needs no word (Menu is clear) */
+    const struct text_message *res = r ? yes_message : NULL;
+    (void)no_message;
+    if (res && res->nb_lines > 0)
+        splash(HZ, P2STR((const unsigned char *)res->message_lines[res->nb_lines - 1]));
+    return r ? YESNO_YES : YESNO_NO;
+}
+#endif
+
 enum yesno_res gui_syncyesno_run_w_tmo(int ticks, enum yesno_res tmo_default_res,
                                        const char * title,
                                        const struct text_message * main_message,
                                        const struct text_message * yes_message,
                                        const struct text_message * no_message)
 {
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+    return m1x_yesno(ticks, tmo_default_res, title, main_message, yes_message, no_message);
+#endif
     #define YESNO_NONE (-1)
     int action;
     bool backlight_on;

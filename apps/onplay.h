@@ -92,6 +92,7 @@ int get_onplay_context(void);
 void onplay_show_playlist_cat_menu(const char* track_name, int attr,
                                    void (*add_to_pl_cb));
 void onplay_show_playlist_menu(const char* path, int attr, void (*playlist_insert_cb));
+void m1x_playlist_add(const char *path, int attr, void (*playlist_insert_cb), int how);
 
 int wps_context_menu_do_setting(void *param);
 #ifdef HAVE_HOTKEY

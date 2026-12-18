@@ -1248,7 +1248,7 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              * Should it be Volume Name?
              */
         {
-            char ipod_name[32] = "Rockbox";
+            char ipod_name[32] = "M1-XTP";
             int fd = open_utf8(ROCKBOX_DIR "/playername.txt", O_RDONLY);
             if (fd >= 0) {
                 read_line(fd, ipod_name, sizeof(ipod_name));

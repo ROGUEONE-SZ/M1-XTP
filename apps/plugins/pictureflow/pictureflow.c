@@ -63,6 +63,7 @@ static fb_data *lcd_fb;
 #define PF_TRACKLIST (LAST_ACTION_PLACEHOLDER + 2)
 #define PF_SORTING_NEXT (LAST_ACTION_PLACEHOLDER + 3)
 #define PF_SORTING_PREV (LAST_ACTION_PLACEHOLDER + 4)
+#define PF_M1X_HOLD (LAST_ACTION_PLACEHOLDER + 5)  /* M1-XTP: Menu held */
 
 #if defined(HAVE_SCROLLWHEEL) || CONFIG_KEYPAD == IRIVER_H10_PAD || \
     CONFIG_KEYPAD == MPIO_HD300_PAD
@@ -153,10 +154,21 @@ const struct button_mapping pf_context_buttons[] =
 #elif (CONFIG_KEYPAD == IPOD_1G2G_PAD) \
     || (CONFIG_KEYPAD == IPOD_3G_PAD) \
     || (CONFIG_KEYPAD == IPOD_4G_PAD)
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+    /* M1-XTP: holding Menu does what it does everywhere else (Now Playing, or
+     * back), never the stock PictureFlow menu or the Quick Screen behind it;
+     * the hidden re-sort chords are gone too */
+    {PF_M1X_HOLD,    BUTTON_MENU|BUTTON_REPEAT,  BUTTON_MENU},
+    {ACTION_NONE,     BUTTON_MENU|BUTTON_REPEAT,  BUTTON_NONE},
+    {PF_QUIT,         BUTTON_MENU|BUTTON_REL,     BUTTON_MENU},
+    {ACTION_NONE,     BUTTON_SELECT|BUTTON_MENU,  BUTTON_NONE},
+    {ACTION_NONE,     BUTTON_SELECT|BUTTON_PLAY,  BUTTON_NONE},
+#else
     {PF_MENU,         BUTTON_MENU|BUTTON_REPEAT,  BUTTON_MENU},
     {PF_QUIT,         BUTTON_MENU|BUTTON_REL,     BUTTON_MENU},
     {PF_SORTING_NEXT, BUTTON_SELECT|BUTTON_MENU,  BUTTON_NONE},
     {PF_SORTING_PREV, BUTTON_SELECT|BUTTON_PLAY,  BUTTON_NONE},
+#endif
 #elif CONFIG_KEYPAD == MPIO_HD300_PAD
     {PF_QUIT,         BUTTON_MENU|BUTTON_REPEAT,  BUTTON_MENU},
 #elif CONFIG_KEYPAD == IAUDIO_M3_PAD
@@ -257,6 +269,8 @@ typedef fb_data pix_t;
 #define REFLECT_SC ((0x10000U * 3 + (REFLECT_HEIGHT * 5 - 1)) / \
     (REFLECT_HEIGHT * 5))
 #define DISPLAY_OFFS ((LCD_HEIGHT / 2) - REFLECT_HEIGHT)
+/* M1-XTP: the covers' horizon sits lower, below the "Album Flow" header */
+#define PF_MID (LCD_HEIGHT / 2 + LCD_HEIGHT / 20)
 #define CAM_DIST MAX(MIN(LCD_HEIGHT,LCD_WIDTH),120)
 #define CAM_DIST_R (CAM_DIST << PFREAL_SHIFT)
 #define DISPLAY_LEFT_R (PFREAL_HALF - LCD_WIDTH * PFREAL_HALF)
@@ -269,11 +283,27 @@ typedef fb_data pix_t;
 #define THREAD_STACK_SIZE DEFAULT_STACK_SIZE + 0x200
 #define CACHE_PREFIX PLUGIN_DEMOS_DATA_DIR "/pictureflow"
 #define ALBUM_INDEX CACHE_PREFIX "/pictureflow_album.idx"
+static unsigned int mfnv(char *str);  /* M1-XTP: used before its definition */
+static int m1x_covers_made;          /* M1-XTP: covers decoded this open */
+/* M1-XTP: the box slides are made to fit (M1-XTP Sync makes them the same size) */
+#ifndef M1X_SLIDE_W
+#define M1X_SLIDE_W DISPLAY_WIDTH
+#define M1X_SLIDE_H DISPLAY_HEIGHT
+#endif
+static bool m1x_pfraw_ok(const char *path);
+/* M1-XTP speed: reflection rows drawn, time-based animation, and counters */
+static int m1x_reflect_rows = -1;    /* -1 until init: REFLECT_HEIGHT */
+static bool m1x_timebased = true;    /* a step takes the same time at any frame rate */
+static long m1x_last_frame_tick;
+static long m1x_empty_draws;         /* blank slides drawn while moving (cover not loaded yet) */
+static long m1x_scroll_frames, m1x_scroll_ticks;
 
 #define EV_EXIT 9999
 #define EV_WAKEUP 1337
 
 #define EMPTY_SLIDE CACHE_PREFIX "/emptyslide.pfraw"
+/* M1-XTP: the database commit the album list was built from */
+#define DB_COMMIT_FILE CACHE_PREFIX "/m1x_dbcommit.txt"
 #define EMPTY_SLIDE_BMP PLUGIN_DEMOS_DIR "/pictureflow_emptyslide.bmp"
 #define SPLASH_BMP PLUGIN_DEMOS_DIR "/pictureflow_splash.bmp"
 
@@ -550,6 +580,21 @@ static PFreal offsetX;
 static PFreal offsetY;
 static int number_of_slides;
 static bool is_initial_slide = true;
+/* M1-XTP: covers the loader thread has finished (the idle screen is redrawn
+ * only when something it shows changed); and whether this plugin holds a CPU
+ * boost (only while something moves) */
+static volatile unsigned m1x_slides_loaded;
+static unsigned m1x_idle_sig;
+static bool m1x_idle_dirty = true;
+static bool m1x_boosted;
+static void m1x_boost(bool on)
+{
+#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+    if (on != m1x_boosted)
+        rb->cpu_boost(on);
+#endif
+    m1x_boosted = on;
+}
 static bool show_tracks_while_browsing = false;
 
 static struct pf_slide_cache pf_sldcache;
@@ -566,6 +611,7 @@ struct event_queue thread_q;
 static struct tagcache_search tcs;
 
 static struct buflib_context buf_ctx;
+static void m1x_slide_ctx_init(void);   /* M1-XTP */
 
 static struct pf_index_t pf_idx;
 
@@ -631,6 +677,14 @@ static bool free_slide_prio(int prio);
 bool load_new_slide(void);
 int load_surface(int);
 static void draw_progressbar(int step, int count, char *msg);
+
+/* M1-XTP: colours come from the current theme */
+#define M1X_HEADER_H 34   /* "Album Flow" + "5 of 9" over a 2 px accent rule */
+#define M1X_FOOTER_H 54   /* album and artist under the covers */
+static unsigned m1x_bg, m1x_fg, m1x_accent, m1x_muted, m1x_seltext, m1x_line;
+#if LCD_PIXELFORMAT == RGB565
+static pix_t m1x_bgfade[65]; /* background * (256 - 4k) / 256 */
+#endif
 static void draw_splashscreen(unsigned char * buf_tmp, size_t buf_tmp_size);
 static void free_all_slide_prio(int prio);
 
@@ -679,6 +733,10 @@ static bool progress_cancel(int step, int count, char *msg)
             (const char*[]) {"Quit?", "Progress will be lost"}, 2};
 
     int action = rb->get_action(CONTEXT_STD,TIMEOUT_NOBLOCK);
+    /* M1-XTP: plugging in must not wait for the build: show the USB screen
+       (the computer gets the disk), then stop the build; it runs again later */
+    if (rb->default_event_handler(action) == SYS_USB_CONNECTED)
+        return true;
     if (action == ACTION_STD_CANCEL || action == ACTION_STD_MENU)
     {
         if (rb->gui_syncyesno_run(&prompt, NULL, NULL) == YESNO_YES)
@@ -706,9 +764,9 @@ static void config_set_defaults(struct pf_config_t *cfg)
      cfg->slide_spacing = DISPLAY_WIDTH / 4;
      cfg->center_margin = (LCD_WIDTH - DISPLAY_WIDTH) / 12;
      cfg->num_slides = 4;
-     cfg->zoom = 100;
+     cfg->zoom = 85; /* M1-XTP: room for the header and the album text */
      cfg->show_fps = false;
-     cfg->auto_wps = 0;
+     cfg->auto_wps = 2;   /* M1-XTP: choosing a song opens Now Playing */
      cfg->last_album = 0;
      cfg->backlight_mode = 0;
      cfg->resize = true;
@@ -1028,6 +1086,20 @@ static int get_scroll_line_offset(enum pf_scroll_line_type type)
     return scroll_lines[type].offset;
 }
 
+/* M1-XTP: where the scrolling names are (for "did anything move?") */
+static unsigned m1x_scroll_sig(bool *scrolling)
+{
+    unsigned sig = 0;
+    *scrolling = false;
+    for (int l = 0; l < PF_MAX_SCROLL_LINES; l++)
+        if (scroll_lines[l].step)
+        {
+            *scrolling = true;
+            sig ^= (unsigned)(scroll_lines[l].offset + 1) * (unsigned)(l + 7) * 131u;
+        }
+    return sig;
+}
+
 static void update_scroll_lines(void)
 {
     int i;
@@ -1208,11 +1280,11 @@ static int get_tcs_search_res(int type, struct tagcache_search *tcs,
     return ret;
 }
 
-#define STR_STEP_INDEXING_UNTAGGED "1/5 Find " UNTAGGED
-#define STR_STEP_ASSIGNING_ALBUMS "2/5 Find Albums"
-#define STR_STEP_ASSIGNING_ALBUM_YEAR "3/5 Check Album Year"
-#define STR_STEP_REMOVING_DUPLICATES "4/5 Remove Duplicates"
-#define STR_STEP_PREPARING_ARTWORK "5/5 Prepare Artwork"
+#define STR_STEP_INDEXING_UNTAGGED "Getting Album Flow ready"
+#define STR_STEP_ASSIGNING_ALBUMS "Getting Album Flow ready"
+#define STR_STEP_ASSIGNING_ALBUM_YEAR "Getting Album Flow ready"
+#define STR_STEP_REMOVING_DUPLICATES "Getting Album Flow ready"
+#define STR_STEP_PREPARING_ARTWORK "Getting Album Flow ready"
 
 /*adds <untagged> albums/artist to existing album index */
 static int create_album_untagged(struct tagcache_search *tcs,
@@ -1717,6 +1789,185 @@ static char* get_album_artist(const int slide_index)
     return "?";
 }
 
+/* M1-XTP: the album list is keyed by names (album, album artist, year).
+ * Database positions ("seeks") are only a lookup aid and change whenever the
+ * database is committed again. Re-attach them by name in two quick passes.
+ * Returns 0 if every album and artist was found again and nothing was added,
+ * -1 if the music changed (then the list is built again). */
+static int m1x_reseek_by_name(void)
+{
+    static char tcs_buf[TAGCACHE_BUFSZ];   /* static: plugin stacks are small */
+    int db_albums = 0, i;
+
+    /* mark everything unresolved (-2); -1 stays "no artist" */
+    for (i = 0; i < pf_idx.album_ct; i++)
+    {
+        pf_idx.album_index[i].seek = -2;
+        if (pf_idx.album_index[i].artist_idx >= 0)
+            pf_idx.album_index[i].artist_seek = -2;
+    }
+
+    if (!rb->tagcache_search(&tcs, tag_album))
+        return -1;
+    while (rb->tagcache_get_next(&tcs, tcs_buf, sizeof tcs_buf))
+    {
+        bool used = false;
+        for (i = 0; i < pf_idx.album_ct; i++)
+            if (!rb->strcmp(tcs.result, get_album_name(i)))
+            {
+                pf_idx.album_index[i].seek = tcs.result_seek;
+                used = true;
+            }
+        db_albums++;
+        if (!used)              /* an album the list does not know: added */
+        {
+            rb->tagcache_search_finish(&tcs);
+            return -1;
+        }
+    }
+    rb->tagcache_search_finish(&tcs);
+
+    if (!rb->tagcache_search(&tcs, tag_albumartist))
+        return -1;
+    while (rb->tagcache_get_next(&tcs, tcs_buf, sizeof tcs_buf))
+    {
+        bool used = false;
+        for (i = 0; i < pf_idx.album_ct; i++)
+            if (pf_idx.album_index[i].artist_idx >= 0 &&
+                !rb->strcmp(tcs.result, get_album_artist(i)))
+            {
+                pf_idx.album_index[i].artist_seek = tcs.result_seek;
+                used = true;
+            }
+        if (!used)   /* an album artist the list does not know: e.g. a new album
+                        whose name another artist already uses */
+        {
+            rb->tagcache_search_finish(&tcs);
+            return -1;
+        }
+    }
+    rb->tagcache_search_finish(&tcs);
+
+    for (i = 0; i < pf_idx.album_ct; i++)    /* an album or artist is gone: removed */
+        if (pf_idx.album_index[i].seek == -2 || pf_idx.album_index[i].artist_seek == -2)
+            return -1;
+    return (db_albums > 0) ? 0 : -1;
+}
+
+/* M1-XTP: covers belong to albums by name (hash of album + artist), so after
+ * the list is built again only new albums need a cover; covers of albums that
+ * are gone are removed. Returns how many were removed. */
+static int m1x_cmp_uint(const void *a, const void *b)
+{
+    unsigned x = *(const unsigned *)a, y = *(const unsigned *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int m1x_remove_orphan_covers(void)
+{
+    int removed = 0;
+    char path[MAX_PATH];
+    /* the cover names of the albums in the list, hashed and sorted once, so
+     * each file is one binary search (it was every album for every file:
+     * millions of string builds at a few thousand albums). The slide cache is
+     * still empty here, so its memory lends the table; a hash collision only
+     * keeps an old cover, never removes a used one. */
+    int n = pf_idx.album_ct;
+    int hid = n > 0 ? rb->buflib_alloc(&buf_ctx, (size_t)n * sizeof(unsigned)) : -1;
+    unsigned *keys = NULL;
+    if (hid > 0)
+    {
+        keys = rb->buflib_get_data(&buf_ctx, hid);
+        for (int i = 0; i < n; i++)
+        {
+            rb->snprintf(path, sizeof path, "%x%x.pfraw",
+                         mfnv(get_album_name(i)), mfnv(get_album_artist(i)));
+            keys[i] = mfnv(path);
+        }
+        rb->qsort(keys, n, sizeof(unsigned), m1x_cmp_uint);
+    }
+
+    DIR *d = rb->opendir(CACHE_PREFIX);
+    if (!d)
+    {
+        if (hid > 0)
+            rb->buflib_free(&buf_ctx, hid);
+        return 0;
+    }
+    struct dirent *e;
+    while ((e = rb->readdir(d)) != NULL)
+    {
+        const char *nm = (const char *)e->d_name;
+        int len = rb->strlen(nm);
+        if (len < 7 || rb->strcasecmp(nm + len - 6, ".pfraw") || !rb->strcmp(nm, "emptyslide.pfraw"))
+            continue;
+        bool keep = false;
+        if (keys)
+        {
+            unsigned k = mfnv((char *)nm);
+            int lo = 0, hi = n - 1;
+            while (lo <= hi && !keep)
+            {
+                int mid = (lo + hi) / 2;
+                if (keys[mid] == k)
+                    keep = true;
+                else if (keys[mid] < k)
+                    lo = mid + 1;
+                else
+                    hi = mid - 1;
+            }
+        }
+        else
+        {   /* no memory for the table: the slow way */
+            for (int i = 0; i < n && !keep; i++)
+            {
+                rb->snprintf(path, sizeof path, "%x%x.pfraw",
+                             mfnv(get_album_name(i)), mfnv(get_album_artist(i)));
+                keep = !rb->strcmp(path, nm);
+            }
+        }
+        if (!keep)
+        {
+            rb->snprintf(path, sizeof path, CACHE_PREFIX "/%s", nm);
+            if (rb->remove(path) == 0)
+                removed++;
+        }
+    }
+    rb->closedir(d);
+    if (hid > 0)
+        rb->buflib_free(&buf_ctx, hid);
+    return removed;
+}
+
+/* M1-XTP: timings for the real iPod, one line per open */
+/* M1-XTP: past 16 KB the log becomes albumflow-times.old.txt (one kept) */
+static void m1x_log_cap(void)
+{
+    int fd = rb->open("/.m1xtp/albumflow-times.txt", O_RDONLY);
+    if (fd < 0)
+        return;
+    off_t size = rb->ffilesize(fd);
+    rb->close(fd);
+    if (size > 16 * 1024)
+    {
+        rb->remove("/.m1xtp/albumflow-times.old.txt");
+        rb->rename("/.m1xtp/albumflow-times.txt", "/.m1xtp/albumflow-times.old.txt");
+    }
+}
+
+static void m1x_flow_log(const char *how, long ms_index, long ms_art, int covers_new, int covers_removed)
+{
+    if (!rb->dir_exists("/.m1xtp"))
+        rb->mkdir("/.m1xtp");
+    m1x_log_cap();
+    int fd = rb->open("/.m1xtp/albumflow-times.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    rb->fdprintf(fd, "%s albums=%d index_ms=%ld covers_ms=%ld covers_new=%d covers_removed=%d\n",
+                 how, pf_idx.album_ct, ms_index, ms_art, covers_new, covers_removed);
+    rb->close(fd);
+}
+
 
 static char* get_slide_name(const int slide_index, bool artist)
 {
@@ -2136,6 +2387,7 @@ static int read_embedded_jpeg(const char *path, const struct mp3_albumart *aa,
   off). The file name goes in buf, and if the art is embedded, its position
   in the file goes in aa->embedded.
  */
+static bool m1x_want_big;   /* M1-XTP: View Cover: skip the slide-sized file */
 static bool find_track_albumart(struct mp3entry *id3, char *buf, int buflen,
                                 struct albumart_t *aa)
 {
@@ -2148,6 +2400,12 @@ static bool find_track_albumart(struct mp3entry *id3, char *buf, int buflen,
 #else
     (void)aa;
 #endif
+    /* M1-XTP: the slide-sized cover M1-XTP Sync writes, then any cover file
+       (View Cover wants the big one) */
+    char size_string[16];
+    rb->snprintf(size_string, sizeof size_string, ".%dx%d", DISPLAY_WIDTH, DISPLAY_WIDTH);
+    if (!m1x_want_big && search_albumart_files(id3, size_string, buf, buflen))
+        return true;
     if (search_albumart_files(id3, ":", buf, buflen))
         return true;
 #ifdef HAVE_ALBUMART
@@ -2207,11 +2465,11 @@ static void draw_splashscreen(unsigned char * buf_tmp, size_t buf_tmp_size)
 #endif
         .data = buf_tmp
     };
-    int ret = rb->read_bmp_file(SPLASH_BMP, &logo, buf_tmp_size,
-                                FORMAT_NATIVE, NULL);
+    int ret = 0; /* M1-XTP: no PictureFlow logo */
+    (void)logo;
 #if LCD_DEPTH > 1
-    rb->lcd_set_background(N_BRIGHT(0));
-    rb->lcd_set_foreground(N_BRIGHT(255));
+    rb->lcd_set_background(m1x_bg);
+    rb->lcd_set_foreground(m1x_fg);
 #else
     rb->lcd_set_drawmode(PICTUREFLOW_DRMODE);
 #endif
@@ -2238,6 +2496,26 @@ static void draw_splashscreen(unsigned char * buf_tmp, size_t buf_tmp_size)
  */
 static void draw_progressbar(int step, int count, char *msg)
 {
+#ifdef HAVE_LCD_COLOR
+    {   /* M1-XTP: the droid at work */
+        /* drawn at most 8 times a second (it was once per album: thousands
+         * of full redraws on a big library, slower than the work itself),
+         * and always for a new message and at the end */
+        static char last[64];
+        static long next_draw;
+        bool new_msg = msg && rb->strcmp(msg, last);
+        if (msg)
+            rb->strlcpy(last, msg, sizeof last);
+        if (new_msg || step >= count || step == 0
+            || !TIME_BEFORE(*rb->current_tick, next_draw))
+        {
+            rb->m1x_busy_now(last[0] ? last : "Album Flow", "Menu stops", step, count);
+            next_draw = *rb->current_tick + HZ / 8;
+        }
+        rb->yield();
+        return;
+    }
+#endif
     static int txt_w, txt_h;
     const int bar_height = 22;
     const int w = LCD_WIDTH - 20;
@@ -2246,8 +2524,8 @@ static void draw_progressbar(int step, int count, char *msg)
     if (msg != NULL)
     {
 #if LCD_DEPTH > 1
-        rb->lcd_set_background(N_BRIGHT(0));
-        rb->lcd_set_foreground(N_BRIGHT(255));
+        rb->lcd_set_background(m1x_bg);
+        rb->lcd_set_foreground(m1x_fg);
 #else
         rb->lcd_set_drawmode(PICTUREFLOW_DRMODE);
 #endif
@@ -2259,16 +2537,16 @@ static void draw_progressbar(int step, int count, char *msg)
         y += (txt_h + 5);
     }
 #if LCD_DEPTH > 1
-    rb->lcd_set_foreground(N_BRIGHT(100));
+    rb->lcd_set_foreground(m1x_line);
 #endif
     rb->lcd_drawrect(x, y, w+2, bar_height);
 #if LCD_DEPTH > 1
-    rb->lcd_set_foreground(N_PIX(165, 231, 82));
+    rb->lcd_set_foreground(m1x_accent);
 #endif
 
     rb->lcd_fillrect(x+1, y+1, step * w / count, bar_height-2);
 #if LCD_DEPTH > 1
-    rb->lcd_set_foreground(N_BRIGHT(255));
+    rb->lcd_set_foreground(m1x_fg);
 #endif
     rb->lcd_update();
     rb->yield();
@@ -2344,7 +2622,7 @@ static bool incremental_albumart_cache(bool verbose)
     rb->snprintf(aa_cache.pfraw_file, sizeof(aa_cache.pfraw_file),
                  CACHE_PREFIX "/%x%x.pfraw", hash_album, hash_artist);
 
-    if(pf_cfg.update_albumart && rb->file_exists(aa_cache.pfraw_file)) {
+    if(pf_cfg.update_albumart && m1x_pfraw_ok(aa_cache.pfraw_file)) {
         aa_cache.slides++;
         goto aa_success;
     }
@@ -2355,8 +2633,8 @@ static bool incremental_albumart_cache(bool verbose)
 
 
     aa_cache.input_bmp.data = aa_cache.buf;
-    aa_cache.input_bmp.width = DISPLAY_WIDTH;
-    aa_cache.input_bmp.height = DISPLAY_HEIGHT;
+    aa_cache.input_bmp.width = M1X_SLIDE_W;
+    aa_cache.input_bmp.height = M1X_SLIDE_H;
 
 #ifdef HAVE_ALBUMART
     if (aa_cache.embedded.type != AA_TYPE_UNKNOWN)
@@ -2382,6 +2660,7 @@ static bool incremental_albumart_cache(bool verbose)
         goto aa_failure;
     }
     aa_cache.slides++;
+    m1x_covers_made++;
 
 aa_failure:
     if (verbose)
@@ -2436,6 +2715,20 @@ static bool create_albumart_cache(void)
   Create the "?" slide, that is shown while loading
   or when no cover was found.
  */
+/* M1-XTP: a slide is current if it fits the slide box exactly on one side;
+ * slides of another size (an older choice) are made again */
+static bool m1x_pfraw_ok(const char *path)
+{
+    struct pfraw_header h;
+    int fd = rb->open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    bool ok = rb->read(fd, &h, sizeof h) == (ssize_t)sizeof h;
+    rb->close(fd);
+    return ok && h.width > 0 && h.height > 0 && h.width <= M1X_SLIDE_W && h.height <= M1X_SLIDE_H
+              && (h.width == M1X_SLIDE_W || h.height == M1X_SLIDE_H);
+}
+
 static int create_empty_slide(bool force)
 {
     const unsigned int format = FORMAT_NATIVE|FORMAT_RESIZE|FORMAT_KEEP_ASPECT;
@@ -2443,9 +2736,9 @@ static int create_empty_slide(bool force)
     if (!aa_cache.buf)
         return false;
 
-    if ( force || ! rb->file_exists( EMPTY_SLIDE ) )  {
-        aa_cache.input_bmp.width = DISPLAY_WIDTH;
-        aa_cache.input_bmp.height = DISPLAY_HEIGHT;
+    if ( force || ! m1x_pfraw_ok( EMPTY_SLIDE ) )  {
+        aa_cache.input_bmp.width = M1X_SLIDE_W;
+        aa_cache.input_bmp.height = M1X_SLIDE_H;
 #if LCD_DEPTH > 1
         aa_cache.input_bmp.format = FORMAT_NATIVE;
 #endif
@@ -2476,6 +2769,13 @@ static void thread(void)
             case EV_WAKEUP:
                 /* we just woke up */
                 break;
+            case SYS_USB_CONNECTED:
+                /* M1-XTP: answer the USB connect. This queue gets the broadcast
+                 * too; unanswered, the computer never got the disk (stock
+                 * PictureFlow forgot this: plugging in with Album Flow open
+                 * left the iPod on "Connected" with no disk until a restart) */
+                rb->usb_acknowledge(SYS_USB_CONNECTED_ACK, ev.data);
+                continue;
         }
 
         if(ev.id != SYS_TIMEOUT) {
@@ -2485,6 +2785,7 @@ static void thread(void)
                 buf_ctx_unlock();
                 if (!slide_loaded)
                     break;
+                m1x_slides_loaded++;   /* the main loop draws it */
                 rb->yield();
             }
         }
@@ -2524,6 +2825,9 @@ static bool create_pf_thread(void)
                                IF_COP(, CPU)
                                       )
         ) == 0) {
+        /* off the list again: left on it, a broadcast after the plugin has
+           gone would write into whatever then has its memory */
+        rb->queue_delete(&thread_q);
         return false;
     }
     thread_is_running = true;
@@ -2991,8 +3295,9 @@ static inline struct dim *surface(const int slide_index)
     }
     if (is_initial_slide && slide_index == center_index)
         return NULL;
-    else
-        return get_slide(empty_slide_hid);
+    if (pf_state == pf_scrolling)
+        m1x_empty_draws++;
+    return get_slide(empty_slide_hid);
 }
 
 /**
@@ -3062,6 +3367,9 @@ static void recalc_offsets(void)
    Fade the given color by spreading the fb_data
    to an uint, multiply and compress the result back to a fb_data.
  */
+
+static void m1x_draw_header(void);
+
 static inline pix_t fade_color(pix_t c, unsigned a)
 {
 #if (LCD_PIXELFORMAT == RGB565SWAPPED)
@@ -3079,7 +3387,8 @@ static inline pix_t fade_color(pix_t c, unsigned a)
     result = ((c & 0xf81f) * a) & 0xf81f00;
     result |= ((c & 0x7e0) * a) & 0x7e000;
     result >>= 8;
-    return result;
+    /* M1-XTP: fade towards the theme background, not black */
+    return result + m1x_bgfade[a >> 2];
 
 #elif (LCD_PIXELFORMAT == RGB888 || LCD_PIXELFORMAT == XRGB8888) // FIXME: check this
     unsigned int pixel = FB_UNPACK_SCALAR_LCD(c);
@@ -3189,8 +3498,8 @@ static void render_slide(struct slide_data *slide, const int alpha)
 #endif
 
         int p = (bmp->height-1-DISPLAY_OFFS) * PFREAL_ONE;
-        int plim = MAX(0, p - (LCD_HEIGHT/2-1) * dy);
-        pix_t *pixel = LCDADDR(x, (LCD_HEIGHT/2)-1 );
+        int plim = MAX(0, p - (PF_MID-1) * dy);
+        pix_t *pixel = LCDADDR(x, PF_MID-1 );
 
         if (alpha == 256) {
             while (p >= plim) {
@@ -3206,10 +3515,10 @@ static void render_slide(struct slide_data *slide, const int alpha)
             }
         }
         p = (bmp->height-DISPLAY_OFFS) * PFREAL_ONE;
-        plim = MIN(sh * PFREAL_ONE, p + (LCD_HEIGHT/2) * dy);
-        int plim2 = MIN(MIN(sh + REFLECT_HEIGHT, sh * 2) * PFREAL_ONE,
-                        p + (LCD_HEIGHT/2) * dy);
-        pixel = LCDADDR(x, (LCD_HEIGHT/2) );
+        plim = MIN(sh * PFREAL_ONE, p + (LCD_HEIGHT-PF_MID) * dy);
+        int plim2 = MIN(MIN(sh + m1x_reflect_rows, sh * 2) * PFREAL_ONE,
+                        p + (LCD_HEIGHT-PF_MID) * dy);
+        pixel = LCDADDR(x, PF_MID );
 
         if (alpha == 256) {
             while (p < plim) {
@@ -3364,7 +3673,7 @@ static bool sort_albums(int new_sorting, bool from_settings)
                   sizeof(struct album_data), compare_albums);
 
     /* Empty cache and restart cover loading thread */
-    rb->buflib_init(&buf_ctx, (void *)pf_idx.buf, pf_idx.buf_sz);
+    m1x_slide_ctx_init();
     empty_slide_hid = read_pfraw(EMPTY_SLIDE, 0);
     initialize_slide_cache();
     is_initial_slide = true;
@@ -3384,6 +3693,7 @@ static bool sort_albums(int new_sorting, bool from_settings)
  */
 static void start_animation(void)
 {
+    m1x_last_frame_tick = *rb->current_tick;
     step = (target < center_slide.slide_index) ? -1 : 1;
     pf_state = pf_scrolling;
 }
@@ -3437,7 +3747,7 @@ static void show_next_slide(void)
 */
 static void render_all_slides(void)
 {
-    mylcd_set_background(G_BRIGHT(0));
+    mylcd_set_background(m1x_bg);
     /* TODO: Optimizes this by e.g. invalidating rects */
     mylcd_clear_display();
 
@@ -3512,6 +3822,20 @@ static void update_scroll_animation(void)
         speed = 512 + 16384 * (PFREAL_ONE + fsin(ia)) / PFREAL_ONE;
     }
 
+    /* M1-XTP: time-based: the step is tuned for 30 frames a second; slower
+     * frames move further, so a step always takes about the same time */
+    if (m1x_timebased)
+    {
+        long now = *rb->current_tick;
+        long dt = now - m1x_last_frame_tick;
+        m1x_last_frame_tick = now;
+        if (dt > 0 && dt < HZ)
+        {
+            int mul = dt * 30 * 16 / HZ;     /* in 1/16ths of a 30 fps frame */
+            if (mul > 16 * 4) mul = 16 * 4;
+            if (mul > 16) speed = speed * mul / 16;
+        }
+    }
     slide_frame += speed * step;
 
     int index = slide_frame >> 16;
@@ -3592,16 +3916,35 @@ static void update_scroll_animation(void)
 /**
   Cleanup the plugin
 */
+/* M1-XTP: the slide cache goes in whichever is bigger: what is left of the plugin
+ * buffer, or the memory the core lends while Album Flow is open */
+static void *m1x_slide_buf;
+static size_t m1x_slide_sz;
+static size_t m1x_slide_cache_kb;
+static void m1x_slide_ctx_init(void)
+{
+    if (m1x_slide_buf && m1x_slide_sz > pf_idx.buf_sz)
+    {
+        rb->buflib_init(&buf_ctx, m1x_slide_buf, m1x_slide_sz);
+        m1x_slide_cache_kb = m1x_slide_sz / 1024;
+    }
+    else
+    {
+        rb->buflib_init(&buf_ctx, (void *)pf_idx.buf, pf_idx.buf_sz);
+        m1x_slide_cache_kb = pf_idx.buf_sz / 1024;
+    }
+}
+
 static void cleanup(void)
 {
     wants_to_quit = true;
     if (buf_ctx_locked)
         buf_ctx_unlock();
 
-#ifdef HAVE_ADJUSTABLE_CPU_FREQ
-    rb->cpu_boost(false);
-#endif
+    m1x_boost(false);
     end_pf_thread();
+    m1x_slide_buf = NULL;
+    rb->m1x_return_reserve();   /* nothing uses the slide cache now */
 
     /* Turn on backlight timeout (revert to settings) */
     backlight_use_settings();
@@ -3977,8 +4320,14 @@ static void skip_animation_to_show_tracks(void)
 /**
    Immediately transition to idle state and skip any animation frames
 */
+#ifdef HAVE_LCD_COLOR
+static int m1x_card_frame;
+#endif
 static void skip_animation_to_idle_state(void)
 {
+#ifdef HAVE_LCD_COLOR
+    m1x_card_frame = 0;      /* M1-XTP: the flip card is folded */
+#endif
     pf_state = pf_idle;
     cover_animation_keyframe = 0;
     extra_fade = 0;
@@ -4006,8 +4355,8 @@ static inline void draw_gradient(int y, int h)
     int c2 = pf_tracks.sel_pulse - 5;
     for (r=0; r<h; r++) {
 #ifdef HAVE_LCD_COLOR
-        mylcd_set_foreground(G_PIX(c2+80-(c >> 9), c2+100-(c >> 9),
-                                           c2+250-(c >> 8)));
+        (void)c2; (void)c;
+        mylcd_set_foreground(m1x_accent); /* M1-XTP */
 #else
         mylcd_set_foreground(G_BRIGHT(c2+160-(c >> 8)));
 #endif
@@ -4091,6 +4440,82 @@ static void show_track_list_loading(void)
     mylcd_clear_display();
 }
 
+#ifdef HAVE_LCD_COLOR
+/* M1-XTP: choosing an album flips its cover over, as on an iPod: the stock
+ * animation turns the cover edge-on, then its back opens out, a card with the
+ * album's songs (CARD_FRAMES frames); leaving folds it back first. */
+#define M1X_CARD_FRAMES 6           /* m1x_card_frame: 0 folded .. this open */
+static unsigned m1x_mix(unsigned a, unsigned b, int t);
+static void m1x_fit(char *s, int maxw);
+#define M1X_CARD_X 36
+#define M1X_CARD_W (LCD_WIDTH - 2 * M1X_CARD_X)
+#define M1X_CARD_Y (M1X_HEADER_H + 6)
+#define M1X_CARD_H (LCD_HEIGHT - M1X_FOOTER_H - 6 - M1X_CARD_Y)
+
+static void m1x_card_rect(int x, int y, int w, int h)
+{
+    if (w < 8) { mylcd_fillrect(x, y, w, h); return; }
+    mylcd_fillrect(x + 4, y, w - 8, h);
+    mylcd_fillrect(x, y + 4, w, h - 8);
+    mylcd_fillrect(x + 1, y + 2, w - 2, h - 4);
+    mylcd_fillrect(x + 2, y + 1, w - 4, h - 2);
+}
+
+/* the songs fit inside the card */
+static void m1x_card_layout(void)
+{
+    int ch = rb->screens[SCREEN_MAIN]->getcharheight() + 4;
+    pf_tracks.list_y = M1X_CARD_Y + 8;
+    pf_tracks.list_h = M1X_CARD_H - 16;
+    pf_tracks.list_visible = fmin(pf_tracks.list_h / ch, pf_tracks.count);
+    if (pf_tracks.list_visible < pf_tracks.count)
+        pf_tracks.list_h = pf_tracks.list_visible * ch;
+    else
+        pf_tracks.list_y += (pf_tracks.list_h - pf_tracks.count * ch) / 2;
+}
+
+/* frame: how far open (M1X_CARD_FRAMES: open, with the songs) */
+static void m1x_card_draw(int frame)
+{
+    mylcd_set_foreground(m1x_bg);
+    mylcd_fillrect(0, M1X_HEADER_H, LCD_WIDTH, LCD_HEIGHT - M1X_FOOTER_H - M1X_HEADER_H);
+    int w = M1X_CARD_W * frame / M1X_CARD_FRAMES;
+    if (w <= 0)
+        return;
+    mylcd_set_foreground(m1x_mix(m1x_fg, m1x_bg, 20));
+    m1x_card_rect((LCD_WIDTH - w) / 2, M1X_CARD_Y, w, M1X_CARD_H);
+    if (frame < M1X_CARD_FRAMES)
+        return;
+    int th = rb->screens[SCREEN_MAIN]->getcharheight();
+    int ch = th + 4;
+    int y = pf_tracks.list_y;
+    for (int i = pf_tracks.list_start;
+         i < pf_tracks.list_start + pf_tracks.list_visible; i++, y += ch)
+    {
+        char name[MAX_PATH];
+        rb->strlcpy(name, get_track_name(i), sizeof name);
+        m1x_fit(name, M1X_CARD_W - 24);
+        if (i == pf_tracks.sel)
+        {
+            mylcd_set_foreground(m1x_accent);
+            m1x_card_rect(M1X_CARD_X + 4, y, M1X_CARD_W - 8, ch);
+            mylcd_set_foreground(m1x_seltext);
+        }
+        else
+            mylcd_set_foreground(m1x_fg);
+        mylcd_putsxy(M1X_CARD_X + 12, y + 2, name);
+    }
+    if (pf_tracks.list_visible < pf_tracks.count)
+    {   /* more songs than fit: a thin bar on the card's right edge shows where */
+        int bar_h = pf_tracks.list_h * pf_tracks.list_visible / pf_tracks.count;
+        int bar_y = pf_tracks.list_y + (pf_tracks.list_h - bar_h) * pf_tracks.list_start
+                    / (pf_tracks.count - pf_tracks.list_visible);
+        mylcd_set_foreground(m1x_muted);
+        mylcd_fillrect(M1X_CARD_X + M1X_CARD_W - 4, bar_y, 2, bar_h);
+    }
+}
+#endif
+
 /**
   Display the list of tracks
  */
@@ -4110,7 +4535,16 @@ static bool show_track_list(void)
             return false;
         }
         reset_track_list();
+#ifdef HAVE_LCD_COLOR
+        m1x_card_layout();
+#endif
     }
+#ifdef HAVE_LCD_COLOR
+    if (m1x_card_frame < M1X_CARD_FRAMES)
+        m1x_card_frame++;                    /* opening out */
+    m1x_card_draw(m1x_card_frame);
+    return true;
+#endif
     int titletxt_w, titletxt_x, color, titletxt_h;
     titletxt_h = rb->screens[SCREEN_MAIN]->getcharheight();
 
@@ -4129,7 +4563,7 @@ static bool show_track_list(void)
             }
             draw_gradient(titletxt_y, titletxt_h);
             titletxt_x = get_scroll_line_offset(PF_SCROLL_TRACK);
-            color = 255;
+            color = 256; /* M1-XTP: marks the selected row */
         }
         else {
             titletxt_w = mylcd_getstringsize(trackname, NULL, NULL);
@@ -4137,7 +4571,10 @@ static bool show_track_list(void)
             fade = (abs(pf_tracks.sel - track_i) * 200 / pf_tracks.count);
             color = 250 - fade;
         }
-        mylcd_set_foreground(G_BRIGHT(color));
+        if (color == 256)
+            mylcd_set_foreground(m1x_seltext);
+        else
+            mylcd_set_foreground(fade_color(m1x_fg, color));
         mylcd_putsxy(titletxt_x,titletxt_y,trackname);
         titletxt_y += titletxt_h;
     }
@@ -4191,6 +4628,75 @@ static void select_prev_album(void)
 }
 
 #if PF_PLAYBACK_CAPABLE
+#ifdef HAVE_LCD_COLOR
+/* M1-XTP: the album's cover over the whole screen, until a button is pressed */
+static int m1x_view_cover(int idx)
+{
+    char file[MAX_PATH];
+    struct albumart_t aa;
+    struct bitmap bm;
+    int ret = -1;
+    file[0] = 0;
+    m1x_want_big = true;
+    buf_ctx_lock();
+    /* room for the picture and the decoder: slides are let go (they load
+       again after); if that fails, the smaller album art buffer */
+    char *buf = aa_cache.buf;
+    size_t bufsz = aa_cache.buf_sz;
+    int hid = -1;
+    for (size_t want = 384 * 1024; want > bufsz && hid < 0; want -= 64 * 1024)
+    {
+        do
+            hid = rb->buflib_alloc(&buf_ctx, want);
+        while (hid < 0 && free_slide_prio(0));
+        if (hid >= 0)
+        {
+            buf = rb->buflib_get_data(&buf_ctx, hid);
+            bufsz = want;
+        }
+    }
+    if (get_albumart_for_index_from_db(idx, file, sizeof file, &aa))
+    {
+        bm.data = buf;
+        bm.width = LCD_HEIGHT;
+        bm.height = LCD_HEIGHT;
+        int fmt = FORMAT_NATIVE | FORMAT_RESIZE | FORMAT_KEEP_ASPECT;
+#ifdef HAVE_ALBUMART
+        if (aa.embedded.type != AA_TYPE_UNKNOWN)
+            ret = read_embedded_jpeg(file, &aa.embedded, &bm, bufsz, fmt, NULL);
+        else
+#endif
+            ret = read_image_file(file, &bm, bufsz, fmt, NULL);
+    }
+    m1x_want_big = false;
+    if (ret > 0)
+    {
+        rb->lcd_set_viewport(NULL);
+        rb->lcd_set_background(LCD_BLACK);
+        rb->lcd_clear_display();
+        rb->lcd_bitmap((fb_data *)bm.data, (LCD_WIDTH - bm.width) / 2,
+                       (LCD_HEIGHT - bm.height) / 2, bm.width, bm.height);
+        rb->lcd_update();
+        if (hid >= 0)
+            rb->buflib_free(&buf_ctx, hid);
+        buf_ctx_unlock();
+        int b;
+        do
+            b = rb->button_get(true);
+        while (b & (BUTTON_REL | BUTTON_REPEAT) || b == BUTTON_NONE);
+        if (rb->default_event_handler(b) == SYS_USB_CONNECTED)
+            return PLUGIN_USB_CONNECTED;
+        rb->button_clear_queue();
+        return 0;
+    }
+    if (hid >= 0)
+        rb->buflib_free(&buf_ctx, hid);
+    buf_ctx_unlock();
+    rb->splash(HZ * 2, file[0] ? "This cover can't be shown" : "No cover for this album");
+    return 0;
+}
+#endif
+
 static int show_id3_info(const char *selected_file)
 {
     int i;
@@ -4364,6 +4870,28 @@ static void context_menu_cleanup(void)
 }
 
 
+#define PF_ALBUM_DELETED (-2)
+
+/* M1-XTP: "Delete Album": confirm (No selected), delete its songs, then rebuild the albums */
+static int pf_delete_album(void)
+{
+    int n = pf_tracks.count;
+    if (n <= 0 || !rb->m1x_confirm_delete("this album", get_album_name(center_index), n))
+        return 0;
+    int done = 0;
+    for (int i = 0; i < n; i++)
+    {
+        char *file = get_track_filename(i);
+        rb->splash_progress(i, n, "Deleting… %d of %d", i + 1, n);
+        if (file && rb->m1x_delete_song_file(file) == 0)
+            done++;
+    }
+    rb->splashf(HZ, "Deleted %d song%s", done, done == 1 ? "" : "s");
+    pf_cfg.cache_version = CACHE_REBUILD;   /* the album list is built again without it */
+    configfile_save(CONFIG_FILE, config, CONFIG_NUM_ITEMS, CONFIG_VERSION);
+    return PF_ALBUM_DELETED;
+}
+
 static int context_menu(void)
 {
     char album_name[MAX_PATH];
@@ -4371,18 +4899,45 @@ static int context_menu(void)
     int attr = FILE_ATTR_AUDIO;
 
     enum {
-        PF_CURRENT_PLAYLIST = 0,
+        PF_PLAY_NEXT = 0,
+        PF_ADD_QUEUE,
+        PF_SHUFFLE,
         PF_CATALOG,
-        PF_ID3_INFO
+        PF_ID3_INFO,
+        PF_VIEW_COVER,
+        PF_DELETE_ALBUM,
+        PF_CURRENT_PLAYLIST = 100   /* M1-XTP: not offered */
     };
-    MENUITEM_STRINGLIST(context_menu, ID2P(LANG_ONPLAY_MENU_TITLE), NULL,
-                        ID2P(LANG_PLAYING_NEXT),
+    /* M1-XTP: as the music lists' long-press menu */
+    MENUITEM_STRINGLIST(context_menu, "Options", NULL,
+                        "Play Next", "Add to Queue", "Shuffle",
                         ID2P(LANG_ADD_TO_PL),
-                        ID2P(LANG_MENU_SHOW_ID3_INFO));
+                        "Song Info", "View Cover");
+    MENUITEM_STRINGLIST(context_menu_del, "Options", NULL,
+                        "Play Next", "Add to Queue", "Shuffle",
+                        ID2P(LANG_ADD_TO_PL),
+                        "Song Info", "View Cover",
+                        "Delete Album");
+    bool can_delete = rb->m1x_delete_allowed();
 
     while (1)  {
-        switch (rb->do_menu(&context_menu,
-                            NULL, NULL, false)) {
+        int sel = rb->do_menu(can_delete ? &context_menu_del : &context_menu,
+                              NULL, NULL, false);
+        if (sel == PF_PLAY_NEXT || sel == PF_ADD_QUEUE || sel == PF_SHUFFLE)
+        {   /* on the covers: the whole album; on the songs: the song chosen */
+            if ((insert_whole_album && pf_tracks.count > 1) || sel == PF_SHUFFLE)
+            {
+                attr = ATTR_DIRECTORY;
+                file_name = NULL;
+                insert_whole_album = true;
+            }
+            rb->m1x_playlist_add(file_name, attr, &pf_current_playlist_insert,
+                                  sel - PF_PLAY_NEXT);
+            return 0;
+        }
+        switch (sel) {
+            case PF_DELETE_ALBUM:
+                return pf_delete_album();
 
             case PF_CURRENT_PLAYLIST:
                 if (insert_whole_album && pf_tracks.count > 1)
@@ -4407,6 +4962,10 @@ static int context_menu(void)
                 return 0;
             case PF_ID3_INFO:
                 return show_id3_info(file_name);
+#ifdef HAVE_LCD_COLOR
+            case PF_VIEW_COVER:
+                return m1x_view_cover(center_index);
+#endif
             case MENU_ATTACHED_USB:
                 return PLUGIN_USB_CONNECTED;
             default:
@@ -4473,9 +5032,114 @@ static bool start_playback(bool return_to_WPS)
 /**
    Draw the current album name
  */
+
+/* M1-XTP: names under the covers are tidied, then trimmed to fit with "...",
+ * so nothing scrolls. Edition clutter goes first:
+ * "Abbey Road (Super Deluxe Edition) [Remastered 2019] - EP" -> "Abbey Road" */
+static const char *const m1x_clutter[] = {
+    "deluxe", "edition", "remaster", "expanded", "anniversary", "bonus",
+    "version", "special", "collector", "explicit", "clean", "mono", "stereo",
+    "feat.", "feat ", "ft.", "single", "ep", "reissue", "edit", NULL
+};
+
+static bool m1x_is_clutter(const char *start, int len)
+{
+    char tmp[96];
+    if (len <= 0 || len >= (int)sizeof tmp)
+        return false;
+    rb->memcpy(tmp, start, len);
+    tmp[len] = '\0';
+    for (int i = 0; m1x_clutter[i]; i++)
+    {
+        const char *k = m1x_clutter[i];
+        if (!rb->strcmp(k, "ep") || !rb->strcmp(k, "edit"))
+        {   /* short words only count on their own: "EP", "Radio Edit" */
+            char *m = rb->strcasestr(tmp, k);
+            while (m)
+            {
+                int kl = rb->strlen(k);
+                bool left = (m == tmp || m[-1] == ' ' || m[-1] == '(' || m[-1] == '[');
+                bool right = (m[kl] == '\0' || m[kl] == ' ' || m[kl] == ')' || m[kl] == ']');
+                if (left && right)
+                    return true;
+                m = rb->strcasestr(m + 1, k);
+            }
+        }
+        else if (rb->strcasestr(tmp, k))
+            return true;
+    }
+    return false;
+}
+
+static void m1x_tidy(char *s)
+{
+    /* drop (...) and [...] groups that are edition clutter */
+    char *o = s;
+    for (char *p = s; *p; )
+    {
+        if (*p == '(' || *p == '[')
+        {
+            char close = (*p == '(') ? ')' : ']';
+            char *e = rb->strchr(p, close);
+            if (e && m1x_is_clutter(p + 1, e - p - 1))
+            {
+                while (o > s && o[-1] == ' ')
+                    o--;
+                p = e + 1;
+                continue;
+            }
+        }
+        *o++ = *p++;
+    }
+    *o = '\0';
+    /* drop a trailing " - Single", " - EP", " - 2011 Remaster" */
+    char *d = NULL;
+    for (char *p = s; (p = rb->strstr(p, " - ")); p += 3)
+        d = p;
+    if (d && m1x_is_clutter(d + 3, rb->strlen(d + 3)))
+        *d = '\0';
+    /* "Artist feat. Someone" -> "Artist" */
+    static const char *const feat[] = { " feat. ", " feat ", " ft. ", " featuring ", NULL };
+    for (int i = 0; feat[i]; i++)
+    {
+        char *f = rb->strcasestr(s, feat[i]);
+        if (f && f > s)
+            *f = '\0';
+    }
+    int n = rb->strlen(s);
+    while (n > 0 && (s[n-1] == ' ' || s[n-1] == '-'))
+        s[--n] = '\0';
+}
+
+static void m1x_fit(char *s, int maxw)
+{
+    static const char ell[] = "\xe2\x80\xa6"; /* ... */
+    int w;
+    mylcd_getstringsize(s, &w, NULL);
+    if (w <= maxw)
+        return;
+    int n = rb->strlen(s);
+    while (n > 0)
+    {
+        /* step back one whole UTF-8 character */
+        do { n--; } while (n > 0 && (((unsigned char)s[n]) & 0xC0) == 0x80);
+        while (n > 0 && s[n-1] == ' ')
+            n--;
+        rb->strcpy(s + n, ell);
+        mylcd_getstringsize(s, &w, NULL);
+        if (w <= maxw)
+            return;
+    }
+}
+
+/* M1-XTP: bumped when the album list is rebuilt (after Delete Album), so captions
+   cached by list position are worked out again */
+static int album_text_generation = 0;
+
 static void draw_album_text(void)
 {
     char album_and_year[MAX_PATH];
+    static int text_generation = -1;
 
     if (pf_cfg.show_album_name == ALBUM_NAME_HIDE)
         return;
@@ -4509,15 +5173,47 @@ static void draw_album_text(void)
         c= 255;
     }
     albumtxt = get_album_name_idx(albumtxt_index, &album_idx);
+    if (album_idx == (int) pf_idx.album_untagged_idx || !rb->strcmp(albumtxt, UNTAGGED))
+        albumtxt = "Unknown Album";
 
-    if (pf_cfg.show_year && pf_idx.album_index[albumtxt_index].year > 0)
-    {
-        rb->snprintf(album_and_year, sizeof(album_and_year), "%s – %d",
-             albumtxt, pf_idx.album_index[albumtxt_index].year);
-    } else
-        rb->snprintf(album_and_year, sizeof(album_and_year), "%s", albumtxt);
+    static int fit_idx = -1;
+    static bool fit_year;
+    static char fit_album[MAX_PATH];
+    if (text_generation != album_text_generation)
+    {   /* the list was rebuilt: the same position may be another album now */
+        text_generation = album_text_generation;
+        fit_idx = prev_albumtxt_index = prev_artisttxt_index = -1;
+    }
+    if (albumtxt_index != fit_idx || pf_cfg.show_year != fit_year)
+    {   /* tidy and trim once per album, not on every frame */
+        char *album_and_year = fit_album; /* shadows the local buffer below */
+        fit_idx = albumtxt_index;
+        fit_year = pf_cfg.show_year;
+        char name[MAX_PATH];
+        rb->strlcpy(name, albumtxt, sizeof name);
+        m1x_tidy(name);
+        if (!*name)
+            rb->strlcpy(name, albumtxt, sizeof name);
+        if (pf_cfg.show_year && pf_idx.album_index[albumtxt_index].year > 0)
+        {   /* the year always shows; the name gives way */
+            char yr[16];
+            int yw;
+            rb->snprintf(yr, sizeof yr, " \xe2\x80\x93 %d", pf_idx.album_index[albumtxt_index].year);
+            mylcd_getstringsize(yr, &yw, NULL);
+            m1x_fit(name, LCD_WIDTH - 24 - yw);
+            rb->snprintf(album_and_year, MAX_PATH, "%s%s", name, yr);
+        }
+        else
+        {
+            m1x_fit(name, LCD_WIDTH - 24);
+            rb->strlcpy(album_and_year, name, MAX_PATH);
+        }
+    }
+    rb->strlcpy(album_and_year, fit_album, sizeof album_and_year);
 
-    mylcd_set_foreground(G_BRIGHT(c));
+    /* M1-XTP: fade between theme background and text colour */
+    (void)c;
+    mylcd_set_foreground(m1x_fg);
     if (albumtxt_index != prev_albumtxt_index || pf_cfg.show_year != prev_show_year) {
         set_scroll_line(album_and_year, PF_SCROLL_ALBUM);
         prev_albumtxt_index = albumtxt_index;
@@ -4531,7 +5227,13 @@ static void draw_album_text(void)
             break;
         case ALBUM_NAME_BOTTOM:
         case ALBUM_AND_ARTIST_BOTTOM:
-            albumtxt_y = (LCD_HEIGHT - (char_height * 5 / 2));
+            /* M1-XTP: footer band with a hairline on top */
+            mylcd_set_foreground(m1x_bg);
+            mylcd_fillrect(0, LCD_HEIGHT - M1X_FOOTER_H, LCD_WIDTH, M1X_FOOTER_H);
+            mylcd_set_foreground(m1x_line);
+            mylcd_hline(0, LCD_WIDTH, LCD_HEIGHT - M1X_FOOTER_H);
+            mylcd_set_foreground(m1x_fg);
+            albumtxt_y = LCD_HEIGHT - M1X_FOOTER_H + 6;
             break;
         case ALBUM_NAME_TOP:
         default:
@@ -4545,16 +5247,25 @@ static void draw_album_text(void)
     if ((pf_cfg.show_album_name == ALBUM_AND_ARTIST_TOP)
         || (pf_cfg.show_album_name == ALBUM_AND_ARTIST_BOTTOM)){
 
-        if (album_idx != (int) pf_idx.album_untagged_idx)
-            mylcd_putsxy(albumtxt_x, albumtxt_y, album_and_year);
+        mylcd_putsxy(albumtxt_x, albumtxt_y, album_and_year);
 
         artisttxt = get_album_artist(albumtxt_index);
+        if (!rb->strcmp(artisttxt, UNTAGGED))
+            artisttxt = "Unknown Artist";
+        static char artist_fit[MAX_PATH];
         if (albumtxt_index != prev_artisttxt_index) {
-            set_scroll_line(artisttxt, PF_SCROLL_ARTIST);
+            rb->strlcpy(artist_fit, artisttxt, sizeof artist_fit);
+            m1x_tidy(artist_fit);
+            if (!*artist_fit)
+                rb->strlcpy(artist_fit, artisttxt, sizeof artist_fit);
+            m1x_fit(artist_fit, LCD_WIDTH - 24);
+            set_scroll_line(artist_fit, PF_SCROLL_ARTIST);
             prev_artisttxt_index = albumtxt_index;
         }
+        artisttxt = artist_fit;
         artisttxt_x = get_scroll_line_offset(PF_SCROLL_ARTIST);
-        int y_offset = char_height + char_height/2;
+        int y_offset = char_height + 2;
+        mylcd_set_foreground(m1x_muted);
         mylcd_putsxy(artisttxt_x, albumtxt_y + y_offset, artisttxt);
     } else {
         mylcd_putsxy(albumtxt_x, albumtxt_y, album_and_year);
@@ -4578,9 +5289,7 @@ static bool init(void)
     void * buf;
     size_t buf_size;
 
-#ifdef HAVE_ADJUSTABLE_CPU_FREQ
-    rb->cpu_boost(true); /* revert in cleanup */
-#endif
+    m1x_boost(true); /* revert in cleanup */
 
     wants_to_quit = false;
 
@@ -4589,6 +5298,15 @@ static bool init(void)
 
     config_set_defaults(&pf_cfg); /* must appear before configfile_save */
     configfile_load(CONFIG_FILE, config, CONFIG_NUM_ITEMS, CONFIG_VERSION);
+#if PF_PLAYBACK_CAPABLE
+    pf_cfg.auto_wps = 2;   /* M1-XTP: choosing a song always opens Now Playing */
+#endif
+    /* M1-XTP: the look picked from the benchmark on the iPod 5.5 (25 fps against
+     * 16): two covers each side, zoom 70, a third of the reflection. Set here so
+     * an older pictureflow.cfg can't bring back the slower look. No FPS display. */
+    pf_cfg.num_slides = 3;
+    pf_cfg.zoom = 70;
+    pf_cfg.show_fps = false;
 
     if(pf_cfg.backlight_mode == 0)
         backlight_ignore_timeout(); /* restore in cleanup */
@@ -4638,19 +5356,64 @@ static bool init(void)
 
     init_scroll_lines();
     init_reflect_table();
+    if (m1x_reflect_rows < 0 || m1x_reflect_rows > REFLECT_HEIGHT)
+        m1x_reflect_rows = REFLECT_HEIGHT / 3;   /* M1-XTP: short reflection (speed) */
 
-    /*Scan will trigger when no file is found or the option was activated*/
-    if ((pf_cfg.cache_version != CACHE_VERSION)|| (load_album_index() < 0))
+    /* M1-XTP: the saved album list survives restarts and theme changes.
+     * If the database was committed again since it was saved, re-attach the
+     * positions by name; build the list again only if albums came or went.
+     * Covers are never redone for albums that already have one. */
+    long t0 = *rb->current_tick;
+    const char *how = "loaded";
+    bool list_rebuilt = false;
+    long db_commit = rb->tagcache_m1x_commitid();
+    bool db_changed = true;
     {
+        char txt[24];
+        int fd = rb->open(DB_COMMIT_FILE, O_RDONLY);
+        if (fd >= 0)
+        {
+            int n = rb->read(fd, txt, sizeof(txt) - 1);
+            rb->close(fd);
+            if (n > 0)
+            {
+                txt[n] = '\0';
+                db_changed = rb->atoi(txt) != db_commit;
+            }
+        }
+    }
+    bool have_list = pf_cfg.cache_version == CACHE_VERSION && load_album_index() >= 0;
+    if (have_list && db_changed)
+    {
+        if (m1x_reseek_by_name() == 0)
+        {
+            how = "reattached";
+            save_album_index();
+        }
+        else
+            have_list = false;
+    }
+    if (!have_list)
+    {
+        how = "rebuilt";
         ret = create_album_index();
-
         if (ret == 0)
         {
-            pf_cfg.cache_version = CACHE_REBUILD;
+            list_rebuilt = true;
             if (save_album_index() < 0)
                 rb->splashf(HZ, ID2P(LANG_ERROR_FORMATSTR), "Could not write index");
         }
     }
+    if (ret == 0 && db_changed)
+    {
+        int fd = rb->creat(DB_COMMIT_FILE, 0666);
+        if (fd >= 0)
+        {
+            rb->fdprintf(fd, "%ld", db_commit);
+            rb->close(fd);
+        }
+    }
+    long ms_index = (*rb->current_tick - t0) * 1000 / HZ;
 
     if (ret == ERROR_BUFFER_FULL)
     {
@@ -4686,7 +5449,8 @@ static bool init(void)
     pf_idx.buf += aa_bufsz;
     pf_idx.buf_sz -= aa_bufsz;
 
-    rb->buflib_init(&buf_ctx, (void *)pf_idx.buf, pf_idx.buf_sz);
+    m1x_slide_buf = rb->m1x_borrow_reserve(&m1x_slide_sz);
+    m1x_slide_ctx_init();
     initialize_slide_cache();
     is_initial_slide = true;
 
@@ -4697,15 +5461,29 @@ static bool init(void)
         return false;
     }
 
-    if ((pf_cfg.cache_version != CACHE_VERSION) && !create_albumart_cache())
+    long t1 = *rb->current_tick;
+    int covers_removed = 0;
+    m1x_covers_made = 0;
+    if (list_rebuilt || pf_cfg.cache_version != CACHE_VERSION)
     {
-        config_save(CACHE_REBUILD, false);
-        error_wait("Could not create album art cache");
+        /* keep covers that exist; a forced rebuild from the menu clears them first */
+        if (list_rebuilt && pf_cfg.cache_version == CACHE_VERSION)
+            pf_cfg.update_albumart = true;
+        if (!create_albumart_cache())
+        {
+            config_save(CACHE_REBUILD, false);
+            error_wait("Could not create album art cache");
+        }
+        covers_removed = m1x_remove_orphan_covers();
+        pf_cfg.update_albumart = true;   /* from now on only new albums get a cover made */
+        config_save(CACHE_VERSION, true);
     }
-    else if(aa_cache.inspected < pf_idx.album_ct)
-        rb->splash(HZ * 2, ID2P(LANG_TAGCACHE_FORCE_UPDATE_SPLASH));
-    if (pf_cfg.cache_version != CACHE_VERSION)
-        config_save(CACHE_VERSION, pf_cfg.update_albumart);
+    /* M1-XTP: no "update the database" nag on every open. The idle pass that
+     * checks covers only makes the missing ones, never redoes existing ones. */
+    if (pf_cfg.cache_version != CACHE_VERSION || !pf_cfg.update_albumart)
+        config_save(CACHE_VERSION, true);
+    m1x_flow_log(how, ms_index, (*rb->current_tick - t1) * 1000 / HZ,
+                  m1x_covers_made, covers_removed);
 
     if ((empty_slide_hid = read_pfraw(EMPTY_SLIDE, 0)) < 0)
     {
@@ -4754,6 +5532,7 @@ static bool reinit(void)
     cleanup();
     if (init())
     {
+        album_text_generation++;
         reselect(hash_album, hash_artist); /* splash if not found */
 #ifdef USEGSLIB
         grey_show(true);
@@ -4805,6 +5584,8 @@ static int pictureflow_main(void)
     int fps = 0;
     int fpstxt_y;
     bool instant_update;
+    bool idle_still = false, idle_scrolling = false;
+    long idle_since = 0;
 
     while (true) {
         current_update = *rb->current_tick;
@@ -4829,34 +5610,117 @@ static int pictureflow_main(void)
                 break;
             case pf_cover_out:
                 show_tracks_while_browsing = false;
+#ifdef HAVE_LCD_COLOR
+                if (m1x_card_frame > 0)
+                {   /* M1-XTP: fold the card back before the cover turns */
+                    m1x_card_draw(--m1x_card_frame);
+                    instant_update = true;
+                    break;
+                }
+#endif
                 update_cover_out_animation();
                 render_all_slides();
                 instant_update = true;
                 break;
             case pf_show_tracks:
+#ifdef HAVE_LCD_COLOR
+                if (m1x_card_frame >= M1X_CARD_FRAMES
+                    && center_slide.slide_index == pf_tracks.cur_idx)
+                {   /* M1-XTP: the open card is redrawn only when the
+                     * selection or a scrolling name moved */
+                    bool scrolling;
+                    unsigned sig = m1x_scroll_sig(&scrolling)
+                                 ^ (unsigned)pf_tracks.sel * 2654435761u
+                                 ^ (unsigned)pf_tracks.list_start * 40503u ^ 0x5bd1e995u;
+                    idle_still = !m1x_idle_dirty && sig == m1x_idle_sig;
+                    idle_scrolling = scrolling;
+                    m1x_idle_sig = sig;
+                    m1x_idle_dirty = false;
+                    if (idle_still)
+                        break;
+                }
+                else
+                {
+                    idle_still = false;
+                    m1x_idle_dirty = true;
+                }
+#endif
                 if (!show_track_list() && !prompt_reinit())
                     return PLUGIN_OK;
+#ifdef HAVE_LCD_COLOR
+                if (m1x_card_frame < M1X_CARD_FRAMES)
+                    instant_update = true;            /* still opening */
+#endif
                 break;
             case pf_idle:
                 show_tracks_while_browsing = false;
-                render_all_slides();
                 if (aa_cache.inspected < pf_idx.album_ct)
                 {
                     buf_ctx_lock();
                     incremental_albumart_cache(false);
                     buf_ctx_unlock();
                 }
+                {   /* M1-XTP: still covers: draw again only when a cover came
+                     * in, a title scrolled, the album or the cache moved on */
+                    bool scrolling;
+                    unsigned sig = m1x_scroll_sig(&scrolling)
+                                 ^ (unsigned)center_index * 2654435761u
+                                 ^ m1x_slides_loaded * 40503u
+                                 ^ (unsigned)aa_cache.inspected * 97u;
+                    idle_still = !m1x_idle_dirty && sig == m1x_idle_sig;
+                    idle_scrolling = scrolling;
+                    m1x_idle_sig = sig;
+                    m1x_idle_dirty = false;
+                }
+                if (!idle_still)
+                    render_all_slides();
                 break;
         }
+        if (pf_state != pf_idle && pf_state != pf_show_tracks)
+        {
+            idle_still = false;
+            m1x_idle_dirty = true;   /* the first still frame is drawn */
+        }
+        else if (!idle_still)
+            m1x_idle_dirty = false;
 
+        if (pf_state == pf_scrolling) {   /* M1-XTP: average while moving, logged on exit */
+            static long prev_tick;
+            if (prev_tick && current_update - prev_tick < HZ)
+                m1x_scroll_ticks += current_update - prev_tick;
+            prev_tick = current_update;
+            m1x_scroll_frames++;
+        }
         /* Calculate FPS */
         if (current_update - last_update > update_interval) {
             fps = frames * HZ / (current_update - last_update);
             last_update = current_update;
             frames = 0;
         }
+        if (idle_still)
+        {   /* nothing on screen changed: no drawing, no LCD transfer, no boost
+             * after a second; the loop sleeps until a button or the next look
+             * (a quarter second: a cover the loader finished shows then) */
+            if (TIME_AFTER(current_update, idle_since + HZ))
+                m1x_boost(false);
+            button = rb->get_custom_action(CONTEXT_PLUGIN
+#ifndef USE_CORE_PREVNEXT
+                |(pf_state == pf_show_tracks ? 1 : 0)
+#endif
+                , (idle_scrolling || aa_cache.inspected < pf_idx.album_ct) ? HZ/16 : HZ/4,
+                get_context_map);
+            if (button != ACTION_NONE)
+            {
+                m1x_boost(true);
+                m1x_idle_dirty = true;
+            }
+            goto m1x_handle_button;
+        }
+        idle_since = current_update;
+        m1x_boost(true);
         /* Draw FPS or draw percentage of already built album cache */
-        if (pf_cfg.show_fps || aa_cache.inspected < pf_idx.album_ct)
+        m1x_draw_header();
+        if (pf_cfg.show_fps)
         {
 #ifdef USEGSLIB
             mylcd_set_foreground(G_BRIGHT(255));
@@ -4894,12 +5758,36 @@ static int pictureflow_main(void)
 #endif
             ,instant_update ? 0 : HZ/16,
             get_context_map);
+        if (button != ACTION_NONE)
+            m1x_idle_dirty = true;
 
+m1x_handle_button:
         switch (button) {
         case PF_QUIT:
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+            /* M1-XTP: Menu on the songs flips the cover back, as on an iPod */
+            if (pf_state == pf_show_tracks || pf_state == pf_cover_in)
+            {
+                if (pf_state == pf_show_tracks)
+                {
+                    pf_state = pf_cover_out;
+                    free_borrowed_tracks();
+                }
+                else
+                    reverse_animation();
+                break;
+            }
+#endif
             return PLUGIN_OK;
         case PF_WPS:
             return PLUGIN_GOTO_WPS;
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+        case PF_M1X_HOLD:
+            if (rb->global_settings->m1x_menu_hold_np
+                && (rb->audio_status() & AUDIO_STATUS_PLAY))
+                return PLUGIN_GOTO_WPS;
+            return PLUGIN_OK;            /* back, as a press would */
+#endif
         case PF_BACK:
             if (show_tracks_while_browsing)
                 show_tracks_while_browsing = false;
@@ -5033,7 +5921,12 @@ static int pictureflow_main(void)
                 {
                     ret = context_menu();
                     context_menu_cleanup();
-                    if ( ret != 0 ) return ret;
+                    if (ret == PF_ALBUM_DELETED)
+                    {
+                        if (!reinit())
+                            return PLUGIN_OK;
+                    }
+                    else if ( ret != 0 ) return ret;
                 }
                 else if (!prompt_reinit())
                     return PLUGIN_OK;
@@ -5081,12 +5974,146 @@ static int pictureflow_main(void)
     }
 }
 
+static unsigned m1x_mix(unsigned a, unsigned b, int t) /* t/256 of a */
+{
+    int ra = RGB_UNPACK_RED(a), ga = RGB_UNPACK_GREEN(a), ba = RGB_UNPACK_BLUE(a);
+    int rb_ = RGB_UNPACK_RED(b), gb = RGB_UNPACK_GREEN(b), bb = RGB_UNPACK_BLUE(b);
+    return LCD_RGBPACK((ra * t + rb_ * (256 - t)) >> 8, (ga * t + gb * (256 - t)) >> 8,
+                       (ba * t + bb * (256 - t)) >> 8);
+}
+
+static void m1x_colors_init(void)
+{
+#ifdef HAVE_LCD_COLOR
+    m1x_bg = rb->global_settings->bg_color;
+    m1x_fg = rb->global_settings->fg_color;
+    m1x_accent = rb->global_settings->lss_color;
+    m1x_seltext = rb->global_settings->lst_color;
+#else
+    m1x_bg = LCD_BLACK; m1x_fg = LCD_WHITE;
+    m1x_accent = LCD_WHITE; m1x_seltext = LCD_BLACK;
+#endif
+    m1x_muted = m1x_mix(m1x_fg, m1x_bg, 150);
+    m1x_line = m1x_mix(m1x_fg, m1x_bg, 40);
+#if LCD_PIXELFORMAT == RGB565
+    for (int k = 0; k <= 64; k++)
+    {
+        unsigned a = 256 - 4 * k, c = m1x_bg, r;
+        r = ((c & 0xf81f) * a) & 0xf81f00;
+        r |= ((c & 0x7e0) * a) & 0x7e000;
+        m1x_bgfade[k] = r >> 8;
+    }
+#endif
+}
+
+/* header: "Album Flow" left, "5 of 9" (or cover progress) right, accent rule */
+static void m1x_draw_header(void)
+{
+    char pos[32];
+    int w, h;
+    mylcd_set_foreground(m1x_bg);
+    mylcd_fillrect(0, 0, LCD_WIDTH, M1X_HEADER_H);
+    mylcd_set_foreground(m1x_accent);
+    mylcd_fillrect(0, M1X_HEADER_H - 2, LCD_WIDTH, 2);
+    mylcd_set_foreground(m1x_fg);
+    rb->lcd_getstringsize("Album Flow", &w, &h);
+    mylcd_putsxy(12, (M1X_HEADER_H - 2 - h) / 2, "Album Flow");
+    if (aa_cache.inspected < pf_idx.album_ct)
+        rb->snprintf(pos, sizeof pos, "Covers %d%%",
+                     100 * aa_cache.inspected / pf_idx.album_ct);
+    else
+        rb->snprintf(pos, sizeof pos, "%d of %d", center_index + 1, pf_idx.album_ct);
+    rb->lcd_getstringsize(pos, &w, &h);
+    mylcd_set_foreground(m1x_muted);
+    mylcd_putsxy(LCD_WIDTH - 12 - w, (M1X_HEADER_H - 2 - h) / 2, pos);
+}
+
 /*************************** Plugin entry point ****************************/
+
+/* M1-XTP: one line in /.m1xtp/albumflow-times.txt */
+static void m1x_log_line(const char *fmt, ...)
+{
+    char line[200];
+    va_list ap;
+    va_start(ap, fmt);
+    rb->vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (!rb->dir_exists("/.m1xtp"))
+        rb->mkdir("/.m1xtp");
+    m1x_log_cap();
+    int fd = rb->open("/.m1xtp/albumflow-times.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    rb->fdprintf(fd, "%s\n", line);
+    rb->close(fd);
+}
+
+/* M1-XTP: speed test on the real iPod. Started when /.m1xtp/albumflow-bench exists
+ * (removed afterwards). Each look scrolls 6 albums right and 6 left, drawing
+ * exactly like normal use, and logs frames a second, time per album step and
+ * how many blank slides were shown because a cover wasn't loaded in time. */
+static void m1x_bench(void)
+{
+    static const struct { int slides, zoom, refl; bool timed; const char *name; } v[] = {
+        { 4, 85, REFLECT_HEIGHT,     false, "now" },
+        { 4, 85, REFLECT_HEIGHT,     true,  "now+timed" },
+        { 3, 85, REFLECT_HEIGHT,     true,  "2side" },
+        { 3, 75, REFLECT_HEIGHT,     true,  "2side-z75" },
+        { 3, 75, REFLECT_HEIGHT / 2, true,  "2side-z75-halfrefl" },
+        { 3, 70, REFLECT_HEIGHT / 3, true,  "2side-z70-thirdrefl" },
+        { 3, 75, 0,                  true,  "2side-z75-norefl" },
+        { 2, 75, REFLECT_HEIGHT / 2, true,  "1side-z75-halfrefl" },
+    };
+    int keep_slides = pf_cfg.num_slides, keep_zoom = pf_cfg.zoom, keep_refl = m1x_reflect_rows;
+    bool keep_timed = m1x_timebased;
+    rb->remove("/.m1xtp/albumflow-bench");
+    if (number_of_slides < 8)
+        return;
+    m1x_log_line("bench albums=%d slide=%dx%d slide_cache_kb=%d", number_of_slides,
+                  DISPLAY_WIDTH, DISPLAY_HEIGHT, (int)m1x_slide_cache_kb);
+    for (unsigned k = 0; k < ARRAYLEN(v); k++)
+    {
+        pf_cfg.num_slides = v[k].slides; pf_cfg.zoom = v[k].zoom;
+        m1x_reflect_rows = v[k].refl; m1x_timebased = v[k].timed;
+        set_current_slide(0);
+        rb->sleep(HZ);               /* let the loader catch up, like a pause in use */
+        long frames = 0, blank0 = m1x_empty_draws;
+        long t0 = *rb->current_tick;
+        for (int dir = 1; dir >= -1; dir -= 2)
+            for (int n = 0; n < 6; n++)
+            {
+                target = center_index + dir;
+                start_animation();
+                while (pf_state == pf_scrolling)
+                {
+                    update_scroll_animation();
+                    render_all_slides();
+                    m1x_draw_header();
+                    draw_album_text();
+                    mylcd_update();
+                    rb->yield();
+                    frames++;
+                    if (rb->button_get(false) > BUTTON_NONE)
+                        goto stop;
+                }
+            }
+        long ticks = *rb->current_tick - t0;
+        if (ticks <= 0) ticks = 1;
+        m1x_log_line("bench %-20s fps=%ld.%ld step_ms=%ld blank_slides=%ld",
+                      v[k].name, frames * HZ / ticks, (frames * HZ * 10 / ticks) % 10,
+                      ticks * 1000 / HZ / 12, m1x_empty_draws - blank0);
+    }
+stop:
+    pf_cfg.num_slides = keep_slides; pf_cfg.zoom = keep_zoom;
+    m1x_reflect_rows = keep_refl; m1x_timebased = keep_timed;
+    set_current_slide(0);
+}
 
 enum plugin_status plugin_start(const void *parameter)
 {
     struct viewport *vp_main = rb->lcd_set_viewport(NULL);
     lcd_fb = vp_main->buffer->fb_ptr;
+    m1x_colors_init();
 
     int ret;
     const char *file = parameter;
@@ -5105,7 +6132,16 @@ enum plugin_status plugin_start(const void *parameter)
 #ifdef USEGSLIB
         grey_show(true);
 #endif
+        if (rb->file_exists("/.m1xtp/albumflow-bench"))
+            m1x_bench();
         ret = pictureflow_main();
+        if (m1x_scroll_frames > 10 && m1x_scroll_ticks > 0)
+            m1x_log_line("use scroll_fps=%ld.%ld frames=%ld blank_slides=%ld slides=%d zoom=%d refl=%d slide_cache_kb=%d",
+                          m1x_scroll_frames * HZ / m1x_scroll_ticks,
+                          (m1x_scroll_frames * HZ * 10 / m1x_scroll_ticks) % 10,
+                          m1x_scroll_frames, m1x_empty_draws,
+                          pf_cfg.num_slides, pf_cfg.zoom, m1x_reflect_rows,
+                          (int)m1x_slide_cache_kb);
     }
     else
         ret = PLUGIN_OK;

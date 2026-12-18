@@ -125,6 +125,11 @@ static int usb_audio = 0;
 #endif
 static bool usb_host_present = false;
 static int usb_num_acks_to_expect = 0;
+/* M1-XTP: for /.m1xtp/usb-log.txt (apps/gui/usb_screen.c): when the connect
+ * was broadcast, how many threads had to answer, how many never did, and when
+ * the disk was handed to the computer (0: never) */
+long m1x_usb_t_connect, m1x_usb_t_granted;
+int m1x_usb_acks_expected, m1x_usb_acks_unanswered, m1x_usb_reconnects;
 static uint32_t usb_broadcast_seqnum = 0x80000000;
 #if defined(USB_FIREWIRE_HANDLING)
 static void try_reboot(void)
@@ -513,8 +518,27 @@ static void NORETURN_ATTR usb_thread(void)
             if(usb_host_present && exclusive_storage_requested) {
                 usb_slave_mode(true);
                 exclusive_storage_enabled = true;
+                m1x_usb_t_granted = current_tick;
 #ifdef USB_ENABLE_STORAGE
-                usb_signal_class_notify(USB_DRIVER_MASS_STORAGE, 0);
+                if(TIME_AFTER(current_tick, m1x_usb_t_connect + 2*HZ)) {
+                    /* M1-XTP: the disk is ready late (the database was busy).
+                     * The computer's first disk command has waited all this
+                     * time, and macOS gives up on a disk that doesn't answer
+                     * and doesn't ask again until it is plugged in again: so
+                     * leave the bus and come back, and it asks afresh and
+                     * mounts the disk at once. */
+                    m1x_usb_reconnects++;
+#if CONFIG_USBOTG == USBOTG_ARC
+                    extern void usb_drv_m1x_soft_reconnect(void);
+                    usb_drv_m1x_soft_reconnect();
+#else
+                    usb_stack_enable(false);
+                    sleep(HZ/4);
+                    usb_stack_enable(true);
+#endif
+                }
+                else
+                    usb_signal_class_notify(USB_DRIVER_MASS_STORAGE, 0);
 #endif
             }
             break;
@@ -526,6 +550,11 @@ static void NORETURN_ATTR usb_thread(void)
 
             if(usb_state == USB_POWERED || usb_state == USB_INSERTED)
                 usb_stack_enable(false);
+#ifdef HAVE_USBSTACK
+            /* M1-XTP: and in any case the disk is the iPod's again once the
+             * cable is out (does nothing when it was already released) */
+            usb_release_exclusive_storage();
+#endif
 
 #ifdef IPOD_ACCESSORY_PROTOCOL
             iap_reset_state(IF_IAP_MP(0));
@@ -822,6 +851,16 @@ bool usb_inserted(void)
 }
 
 #if defined(USB_FULL_INIT)
+bool m1x_usb_disk_granted(void)
+{
+    return exclusive_storage_enabled;
+}
+
+int m1x_usb_acks_left(void)
+{
+    return m1x_usb_acks_unanswered;
+}
+
 bool usb_exclusive_storage(void)
 {
     /* Storage isn't actually exclusive until slave mode has been entered */
@@ -880,10 +919,15 @@ void usb_request_exclusive_storage(void)
     exclusive_storage_requested = true;
     usb_broadcast_seqnum += 1;
     usb_num_acks_to_expect = queue_broadcast(SYS_USB_CONNECTED, usb_broadcast_seqnum) - 1;
+    m1x_usb_t_connect = current_tick;
+    m1x_usb_t_granted = 0;
+    m1x_usb_acks_expected = usb_num_acks_to_expect;
+    m1x_usb_reconnects = 0;
     DEBUGF("usb: waiting for %d acks...\n", usb_num_acks_to_expect);
     if(usb_num_acks_to_expect == 0 && usb_host_present) {
         usb_slave_mode(true);
         exclusive_storage_enabled = true;
+        m1x_usb_t_granted = current_tick;
 #ifdef USB_ENABLE_STORAGE
         usb_signal_class_notify(USB_DRIVER_MASS_STORAGE, 0);
 #endif
@@ -897,6 +941,7 @@ void usb_release_exclusive_storage(void)
         return;
     }
     exclusive_storage_requested = false;
+    m1x_usb_acks_unanswered = usb_num_acks_to_expect;  /* M1-XTP: who never answered */
     usb_num_acks_to_expect = 0;
 
     if(exclusive_storage_enabled) {

@@ -336,3 +336,13 @@ int thread_get_debug_info(unsigned int thread_id,
 
     return ret;
 }
+
+/*---------------------------------------------------------------------------
+ * The calling thread's name: it can't end while it runs, so no lock
+ * (RockWheel 8b55f723)
+ *---------------------------------------------------------------------------
+ */
+const char * thread_self_name(void)
+{
+    return __running_self_entry()->name;
+}

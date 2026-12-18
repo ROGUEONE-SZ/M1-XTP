@@ -19,7 +19,10 @@
  ****************************************************************************/
 #define DIRFUNCTIONS_DEFINED
 #define FILEFUNCTIONS_DEFINED
+#include "m1x_delete.h"
 #include "plugin.h"
+#include "m1x_busy.h"
+#include "m1x_m1.h"
 #include "open_plugin.h"
 #include <ctype.h>
 #include <string.h>
@@ -902,6 +905,19 @@ static const struct plugin_api rockbox_api = {
 #ifdef HAVE_HW_VIDEO_DISPLAY
     &target_hw_video_display_api,
 #endif
+    m1x_delete_allowed,
+    m1x_confirm_delete,
+    m1x_delete_song_file,
+#ifdef HAVE_TAGCACHE
+    tagcache_m1x_commitid,
+#endif
+    m1x_borrow_reserve,
+    m1x_return_reserve,
+    m1x_playlist_add,
+    m1x_busy_now,
+    m1x_card,
+    m1x_card_list,
+    m1x_m1_draw_simple,
 };
 
 static int plugin_buffer_handle;
@@ -1048,6 +1064,7 @@ int plugin_load(const char* plugin, const void* parameter)
     tree_unlock_cache(tc);
     tc->dirfilter = last_dirfilter_p;
 
+    m1x_return_reserve();   /* M1-XTP: in case a plugin kept it */
     pop_current_activity_without_refresh();
     if (get_current_activity() != ACTIVITY_WPS)
     {
@@ -1175,6 +1192,7 @@ void* plugin_get_buffer(size_t *buffer_size)
 /* Returns a pointer to the mp3 buffer.
    Playback gets stopped, to avoid conflicts.
    Talk buffer is stolen as well.
+   NULL with a size of 0 if the memory can't be had.
  */
 static void* plugin_get_audio_buffer(size_t *buffer_size)
 {
@@ -1182,12 +1200,19 @@ static void* plugin_get_audio_buffer(size_t *buffer_size)
     {
         plugin_buffer_handle = core_alloc_maximum(&plugin_buffer_size,
                                                   &buflib_ops_locked);
+        /* a failed one leaves no handle, and its size isn't what was given */
+        if (plugin_buffer_handle <= 0)
+        {
+            plugin_buffer_handle = 0;
+            plugin_buffer_size = 0;
+        }
     }
 
     if (buffer_size)
         *buffer_size = plugin_buffer_size;
 
-    return core_get_data(plugin_buffer_handle);
+    return plugin_buffer_handle > 0 ? core_get_data(plugin_buffer_handle)
+                                    : NULL;
 }
 
 static void plugin_release_audio_buffer(void)

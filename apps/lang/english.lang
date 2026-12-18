@@ -92,13 +92,13 @@
   desc: main menu title
   user: core
   <source>
-    *: "Rockbox"
+    *: "M1-XTP"
   </source>
   <dest>
-    *: "Rockbox"
+    *: "M1-XTP"
   </dest>
   <voice>
-    *: "Rockbox"
+    *: "M1-XTP"
   </voice>
 </phrase>
 <phrase>
@@ -4445,13 +4445,13 @@
   desc: in system_settings_menu()
   user: core
   <source>
-    *: "Reset Settings"
+    *: "Reset All Settings"
   </source>
   <dest>
-    *: "Reset Settings"
+    *: "Reset All Settings"
   </dest>
   <voice>
-    *: "Reset Settings"
+    *: "Reset All Settings"
   </voice>
 </phrase>
 <phrase>
@@ -5932,13 +5932,13 @@
   desc: displayed topmost on the info screen and in the info menu
   user: core
   <source>
-    *: "Rockbox Info"
+    *: "About"
   </source>
   <dest>
-    *: "Rockbox Info"
+    *: "About"
   </dest>
   <voice>
-    *: "Rockbox Info"
+    *: "About"
   </voice>
 </phrase>
 <phrase>
@@ -6246,10 +6246,10 @@
   desc: splash number of tracks inserted
   user: core
   <source>
-    *: "Searching... %d found (%s)"
+    *: "Loading..."
   </source>
   <dest>
-    *: "Searching... %d found (%s)"
+    *: "Loading..."
   </dest>
   <voice>
     *: "Found"
@@ -6400,13 +6400,13 @@
   desc: Menu option to start tag viewer
   user: core
   <source>
-    *: "Show Track Info"
+    *: "Song Info"
   </source>
   <dest>
-    *: "Show Track Info"
+    *: "Song Info"
   </dest>
   <voice>
-    *: "Show Track Info"
+    *: "Song Info"
   </voice>
 </phrase>
 <phrase>
@@ -11294,7 +11294,7 @@
     *: "PictureFlow"
   </source>
   <dest>
-    *: "PictureFlow"
+    *: "Album Flow"
   </dest>
   <voice>
     *: "open picture flow"
@@ -11530,16 +11530,13 @@
   desc: list padding, in display settings
   user: core
   <source>
-    *: none
-    touchscreen: "Line Padding in Lists"
+    *: "Line Padding in Lists"
   </source>
   <dest>
-    *: none
-    touchscreen: "Line Padding in Lists"
+    *: "Line Padding in Lists"
   </dest>
   <voice>
-    *: none
-    touchscreen: "Line Padding in Lists"
+    *: "Line Padding in Lists"
   </voice>
 </phrase>
 <phrase>
@@ -11649,15 +11646,15 @@
   user: core
   <source>
     *: none
-    hardware_click: "Speaker Keyclick"
+    hardware_click: "Clicker"
   </source>
   <dest>
     *: none
-    hardware_click: "Speaker Keyclick"
+    hardware_click: "Clicker"
   </dest>
   <voice>
     *: none
-    hardware_click: "Speaker Keyclick"
+    hardware_click: "Clicker"
   </voice>
 </phrase>
 <phrase>
@@ -12154,13 +12151,13 @@
   desc: in sound_settings
   user: core
   <source>
-    *: "Maximum Volume Limit"
+    *: "Volume Limit"
   </source>
   <dest>
-    *: "Maximum Volume Limit"
+    *: "Volume Limit"
   </dest>
   <voice>
-    *: "Maximum Volume Limit"
+    *: "Volume Limit"
   </voice>
 </phrase>
 <phrase>

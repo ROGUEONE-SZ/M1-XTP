@@ -25,6 +25,8 @@
 #include "string-extra.h"
 #include "config.h"
 #include "misc.h"
+#include "m1x_quick.h"
+#include "m1x_bootlog.h"
 #include "system.h"
 #include "lcd.h"
 #include "language.h" /* is_lang_rtl() */
@@ -64,6 +66,7 @@
 #include "viewport.h"
 #include "list.h"
 #include "fixedpoint.h"
+#include "m1x_busy.h"
 #include "open_plugin.h"
 #include "statusbar-skinned.h"
 
@@ -217,7 +220,7 @@ bool show_search_progress(bool init, int display_count, int current, int total)
     /* Don't show splashes for 1/2 second after starting search */
     if (init)
     {
-        last_tick = current_tick + HZ/2;
+        last_tick = current_tick + HZ; /* M1-XTP: 1 s, so quick loads show nothing */
         talked_tick = 0;
         return true;
     }
@@ -365,9 +368,20 @@ static bool clean_shutdown(enum shutdown_type sd_type,
         talk_disable(true);
 
     status_save(true);
+    m1x_bootlog_clean(true);   /* M1-XTP: this run is ending cleanly (also while charging) */
+    m1x_droid_log();           /* M1-XTP: what the droid cost this run */
 
+#if CONFIG_CHARGING && !defined(HAVE_POWEROFF_WHILE_CHARGING) \
+    && CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+    /* M1-XTP: plugged in (a charger or the Mac), the steps below are skipped,
+     * the goodbye with them: show it here */
+    if (charger_inserted() && sd_type != SHUTDOWN_REBOOT)
+        m1x_goodbye("Goodbye");
+#endif
 #if CONFIG_CHARGING && !defined(HAVE_POWEROFF_WHILE_CHARGING)
-    if(!charger_inserted())
+    /* M1-XTP: on the charger the iPod can't switch off (it keeps charging),
+     * but a Restart restarts: it went no further than the goodbye before */
+    if(!charger_inserted() || sd_type == SHUTDOWN_REBOOT)
 #endif
     {
         bool batt_safe = battery_level_safe();
@@ -388,9 +402,34 @@ static bool clean_shutdown(enum shutdown_type sd_type,
         {
             int level;
 #ifdef HAVE_TAGCACHE
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+            /* M1-XTP: the database is being saved: wait for it (up to three
+               minutes) with the droid; Menu gives up */
+            {
+                /* on an almost empty battery, a long wait could end in the
+                 * battery giving out mid-save (worse than not saving): 15 s */
+                bool low = battery_level() >= 0 && battery_level() <= 5
+#if CONFIG_CHARGING
+                           && !charger_inserted()
+#endif
+                           ;
+                long until = current_tick + (low ? 15 : 180) * HZ;
+                while (tagcache_get_commit_step() > 0 && TIME_BEFORE(current_tick, until))
+                {
+                    m1x_busy("Readying the database",
+                              sd_type == SHUTDOWN_REBOOT ? "Then M1-XTP restarts by itself"
+                                                         : "Then M1-XTP shuts down by itself",
+                              tagcache_get_commit_step(), TAG_COUNT);
+                    m1x_shutdown_extend();   /* the save isn't cut off at 20 s */
+                    if (button_get_w_tmo(HZ/20) == BUTTON_MENU)
+                        break;
+                }
+            }
+#endif
             if (!tagcache_prepare_shutdown())
             {
                 cancel_shutdown();
+                m1x_bootlog_clean(false);   /* M1-XTP: not shutting down after all */
                 splash(HZ, ID2P(LANG_TAGCACHE_BUSY));
                 FOR_NB_SCREENS(i)
                     viewportmanager_theme_undo(i, false);
@@ -400,8 +439,13 @@ static bool clean_shutdown(enum shutdown_type sd_type,
             level = battery_level();
             if (level > 10 || level < 0)
             {
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+                /* M1-XTP: the droid winds down instead of "Shutting down..." */
+                m1x_goodbye(sd_type == SHUTDOWN_REBOOT ? "Restarting" : "Goodbye");
+#else
                 if (global_settings.show_shutdown_message)
                     splash(0, str(LANG_SHUTTINGDOWN));
+#endif
             }
             else
             {
@@ -717,6 +761,7 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
         case SYS_CHARGER_DISCONNECTED:
             car_adapter_mode_processing(false);
             reset_runtime();
+            m1x_charge_ended();
             return SYS_CHARGER_DISCONNECTED;
 
         case SYS_CAR_ADAPTER_RESUME:
@@ -1917,6 +1962,30 @@ int core_load_bmp(const char * filename, struct bitmap *bm, const int bmformat,
         return CLB_ALOC_ERR;
     }
 
+    /* M1-XTP: read the whole file at once and decode it from memory (one disk
+     * request instead of one per row); files over 256 KB are read as before */
+    int mem_handle = 0;
+    void *mem = NULL;
+    off_t fsize = ffilesize(fd);
+    if (fsize > 0 && fsize <= 256 * 1024)
+    {
+        mem_handle = core_alloc(fsize);
+        if (mem_handle > 0)
+        {
+            mem = core_get_data_pinned(mem_handle);
+            if (read(fd, mem, fsize) == fsize)
+                bmp_read_from_memory(fd, mem, fsize);
+            else
+            {   /* a short read: give the memory back and read from the file
+                 * (the second pass must not decode a half-filled copy) */
+                core_put_data_pinned(mem);
+                mem_handle = core_free(mem_handle);
+                mem = NULL;
+                lseek(fd, 0, SEEK_SET);
+            }
+        }
+    }
+
     buf_size = read_bmp_fd(fd, bm, 0, bmformat|FORMAT_RETURN_SIZE, NULL);
 
     if (buf_size > 0)
@@ -1926,6 +1995,8 @@ int core_load_bmp(const char * filename, struct bitmap *bm, const int bmformat,
         {
             bm->data = core_get_data_pinned(handle);
             lseek(fd, 0, SEEK_SET); /* reset to beginning of file */
+            if (mem)
+                bmp_read_from_memory(fd, mem, fsize);   /* and the memory copy */
             size_read = read_bmp_fd(fd, bm, buf_size, bmformat, NULL);
 
             if (size_read > 0) /* free unused alpha channel, if any */
@@ -1949,6 +2020,13 @@ int core_load_bmp(const char * filename, struct bitmap *bm, const int bmformat,
         }
     }
 
+    if (mem)
+    {
+        bmp_read_from_memory(fd, NULL, 0);
+        core_put_data_pinned(mem);
+    }
+    if (mem_handle > 0)
+        core_free(mem_handle);
     close(fd);
     return handle;
 }

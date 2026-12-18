@@ -32,6 +32,7 @@
 
 #include "appevents.h"
 #include "button.h"
+#include "m1x_clock.h"
 #include "action.h"
 #include "kernel.h"
 #include "core_alloc.h"
@@ -39,6 +40,7 @@
 #include "splash.h"
 #include "settings.h"
 #include "misc.h"
+#include "audio.h"
 
 #ifdef HAVE_TOUCHSCREEN
 #include "statusbar-skinned.h"
@@ -54,6 +56,7 @@
 
 /*#define LOGF_ENABLE*/
 #include "logf.h"
+#include "m1x_busy.h"
 
 #define REPEAT_WINDOW_TICKS HZ/4
 #define ACTION_FILTER_TICKS HZ/2 /* timeout between filtered actions SL/BL */
@@ -1114,9 +1117,133 @@ static inline int do_backlight(action_last_t *last, action_cur_t *cur, int actio
 *                   TIMEOUT_BLOCK   to wait for a button press
 *                   Any number >0   to wait that many ticks for a press
 */
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+/* M1-XTP: Now Playing from anywhere.
+ *  - Play/Pause (short press) pauses or resumes on every menu and list. When
+ *    stopped it resumes the last song and, if m1x_np_on_resume, opens Now Playing.
+ *  - Hold Menu for 1 s while something is playing or paused: Now Playing. With
+ *    nothing playing, hold Menu still opens the Quick Screen as before.
+ *  - Hold Play (stop, then power off) and Now Playing's own buttons are unchanged.
+ * Going to Now Playing from a deep screen backs out the way USB does: each screen
+ * is offered "Now Playing" (menus, lists and the music browser jump straight
+ * there) and, if it ignores that, "back". It ends on arrival, in a plugin, or
+ * after 3 s. */
+extern void m1x_resume_in_place(void);
+static long m1x_going_until;      /* 0: not going to Now Playing */
+static bool m1x_going_back;       /* next step is "back" */
+static long m1x_menu_down_tick;
+static bool m1x_menu_fired;
+
+void m1x_nav_arrived(void)
+{
+    m1x_going_until = 0;
+}
+
+static void m1x_go_now_playing(void)
+{
+    m1x_going_until = current_tick + 3*HZ;
+    m1x_going_back = true;        /* this press already offers "Now Playing" */
+}
+
+static bool m1x_nav_context(int context)
+{
+    switch (context)
+    {
+        case CONTEXT_STD:
+        case CONTEXT_TREE:
+        case CONTEXT_CUSTOM|CONTEXT_TREE:
+        case CONTEXT_MAINMENU:
+        case CONTEXT_ID3DB:
+        case CONTEXT_LIST:
+        case CONTEXT_SETTINGS:
+        case CONTEXT_SETTINGS_TIME:
+        case CONTEXT_SETTINGS_COLOURCHOOSER:
+        case CONTEXT_BOOKMARKSCREEN:
+            return true;
+        default:          /* Now Playing, Quick Screen, Yes/No, keyboard, plugins */
+            return false;
+    }
+}
+
+/* a step of the way to Now Playing, or -1. "Now Playing" goes only to screens
+ * that act on it (menus, the music browser, plain lists); the rest get "back".
+ * Setting pickers re-run their setting on any other action, so they must not
+ * be sent one. */
+static int m1x_nav_step(int context)
+{
+    if (!m1x_going_until)
+        return -1;
+    int activity = get_current_activity();
+    if (activity == ACTIVITY_WPS || activity == ACTIVITY_PLUGIN ||
+        TIME_AFTER(current_tick, m1x_going_until))
+    {
+        m1x_going_until = 0;
+        return -1;
+    }
+    int base = context & ~(ALLOW_SOFTLOCK);
+    if (base != CONTEXT_MAINMENU && base != CONTEXT_TREE)
+        return ACTION_STD_CANCEL;
+    m1x_going_back = !m1x_going_back;
+    return m1x_going_back ? ACTION_STD_CANCEL : ACTION_TREE_WPS;
+}
+
+/* Play/Pause and hold Menu, or -1 to map the button as usual */
+static int m1x_nav_button(action_last_t *last, action_cur_t *cur)
+{
+    if (cur->button == BUTTON_MENU)
+    {
+        m1x_menu_down_tick = current_tick;
+        m1x_menu_fired = false;
+        return -1;
+    }
+    int activity = get_current_activity();
+    if (activity == ACTIVITY_WPS || activity == ACTIVITY_PLUGIN ||
+        !m1x_nav_context(cur->context & ~(ALLOW_SOFTLOCK)))
+        return -1;
+
+    int status = audio_status();
+    if (cur->button == (BUTTON_PLAY|BUTTON_REL) && last->button == BUTTON_PLAY)
+    {
+        if (status & AUDIO_STATUS_PAUSE)
+            audio_resume();
+        else if (status & AUDIO_STATUS_PLAY)
+            audio_pause();
+        else if (global_settings.m1x_np_on_resume)
+        {
+            m1x_go_now_playing();     /* Now Playing resumes the last song */
+            return ACTION_TREE_WPS;
+        }
+        else
+            m1x_resume_in_place();
+        return ACTION_NONE;            /* pickers treat anything else as a change */
+    }
+    if (cur->button == (BUTTON_MENU|BUTTON_REPEAT))
+    {
+        /* never the stock Quick Screen (Shuffle / Repeat beside rewind and
+         * fast-forward arrows): with music stopped too, holding Menu does nothing */
+        if (!(status & AUDIO_STATUS_PLAY))
+            return ACTION_NONE;
+        if (global_settings.m1x_menu_hold_np   /* Settings > Power & Controls */
+            && !m1x_menu_fired && TIME_AFTER(current_tick, m1x_menu_down_tick + HZ))
+        {
+            m1x_menu_fired = true;
+            m1x_go_now_playing();
+            return ACTION_TREE_WPS;
+        }
+        return ACTION_NONE;            /* not the Quick Screen */
+    }
+    return -1;
+}
+#endif /* IPOD_4G_PAD */
+
 static int get_action_worker(action_last_t *last, action_cur_t *cur)
 {
     send_event(GUI_EVENT_ACTIONUPDATE, NULL);
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+    int step = m1x_nav_step(cur->context);
+    if (step != -1)
+        return step;
+#endif
 
     /*if button = none/special; returns immediately*/
     if (action_poll_button(last, cur))
@@ -1133,6 +1260,15 @@ static int get_action_worker(action_last_t *last, action_cur_t *cur)
     }
 
     button_flip_horizontally(cur->context, &cur->button);
+
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+    int m1x = m1x_nav_button(last, cur);
+    if (m1x != -1)
+    {
+        cur->action = m1x;
+        return update_action_last(last, cur);
+    }
+#endif
 
     action_code_lookup(last, cur);
 
@@ -1281,6 +1417,10 @@ int get_action(int context, int timeout)
 #endif
 
     action = do_backlight(&action_last, &current, action);
+#if CONFIG_KEYPAD == IPOD_4G_PAD && !defined(BOOTLOADER)
+    m1x_hold_check();     /* M1-XTP: the droid says Hold is on */
+    action = m1x_clock_check(action);   /* M1-XTP: the clock when idle */
+#endif
 
     return action;
 }

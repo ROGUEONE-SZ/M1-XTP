@@ -69,7 +69,14 @@
 #if defined(IPOD_NANO) || defined(IPOD_NANO2G)
 #define WHEEL_SENSITIVITY 6 /* iPod nano has smaller wheel, lower sensitivity needed */
 #else
-#define WHEEL_SENSITIVITY 4 /* default sensitivity */
+/* M1-XTP: Settings > Power & Controls > Wheel speed sets it (Slow 6, Normal 4,
+ * Fast 3; on the Nano 3G's smaller wheel 9, 6, 4) */
+#ifdef IPOD_NANO3G
+int m1x_wheel_sensitivity = 6;
+#else
+int m1x_wheel_sensitivity = 4;
+#endif
+#define WHEEL_SENSITIVITY m1x_wheel_sensitivity
 #endif
 
 int  old_wheel_value  = -1;

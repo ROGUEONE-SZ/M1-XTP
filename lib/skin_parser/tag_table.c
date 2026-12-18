@@ -43,6 +43,7 @@ static const struct tag_info legal_tags[] =
     TAG(SKIN_TOKEN_FILE_CODEC,            "fc", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_FREQUENCY,        "ff", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_FREQUENCY_KHZ,    "fk", "", SKIN_REFRESH_STATIC),
+    TAG(SKIN_TOKEN_FILE_BITDEPTH,         "fd", "", SKIN_REFRESH_STATIC), /* M1-XTP */
     TAG(SKIN_TOKEN_FILE_NAME_WITH_EXTENSION,  "fm", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_NAME,             "fn", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_PATH,             "fp", "", SKIN_REFRESH_STATIC),
@@ -55,6 +56,7 @@ static const struct tag_info legal_tags[] =
     TAG(SKIN_TOKEN_FILE_CODEC,            "Fc", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_FREQUENCY,        "Ff", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_FREQUENCY_KHZ,    "Fk", "", SKIN_REFRESH_STATIC),
+    TAG(SKIN_TOKEN_FILE_BITDEPTH,         "Fd", "", SKIN_REFRESH_STATIC), /* M1-XTP */
     TAG(SKIN_TOKEN_FILE_NAME_WITH_EXTENSION,  "Fm", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_NAME,             "Fn", "", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_FILE_PATH,             "Fp", "", SKIN_REFRESH_STATIC),
@@ -213,6 +215,8 @@ static const struct tag_info legal_tags[] =
     TAG(SKIN_TOKEN_LIST_ITEM_NUMBER,      "LN", "",  SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_TITLE_ICON,       "Li" , "", SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_ITEM_ICON,        "LI", "|IS",  SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_LIST_ITEM_OPENS,       "LO", "|IS",  SKIN_REFRESH_DYNAMIC), /* M1-XTP */
+    TAG(SKIN_TOKEN_LIST_ITEM_TICKED,      "LK", "|IS",  SKIN_REFRESH_DYNAMIC), /* M1-XTP */
     TAG(SKIN_TOKEN_LIST_ITEM_CFG,         "Lb" , "Sii|S", SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_ITEM_IS_SELECTED, "Lc" , "", SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_NEEDS_SCROLLBAR,  "LB", BAR_PARAMS, SKIN_REFRESH_DYNAMIC),
@@ -229,6 +233,13 @@ static const struct tag_info legal_tags[] =
     /* This uses the bar tag params also but the first item can be a string
      * and we don't allow no params. */
     TAG(SKIN_TOKEN_SETTING,               "St" , "[Sip]|[ip][ip][ip]s*", SKIN_REFRESH_DYNAMIC),
+    /* M1-XTP: the frame (1..n) of something that turns while music plays and
+     * stands still when paused: %xd(label,%rz) for a strip of n frames */
+    TAG(SKIN_TOKEN_M1X_SPIN,             "rz" , "", SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_M1X_MODE,             "rm" , "", SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_M1X_LYRIC,            "ry" , "I", SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_M1X_LYRIC_NOW,        "rk" , "I", SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_M1X_COVERWALL,        "rw" , "", SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_TRANSLATEDSTRING,      "Sx" , "S", SKIN_REFRESH_STATIC),
     TAG(SKIN_TOKEN_LANG_IS_RTL,           "Sr" , "", SKIN_REFRESH_STATIC),
 

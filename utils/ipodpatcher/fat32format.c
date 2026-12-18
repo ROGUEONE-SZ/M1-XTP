@@ -317,7 +317,7 @@ static void create_boot_sector(unsigned char* buf,
     pFAT32BootSect->wFATSz16 = rb_htole16(0);
     pFAT32BootSect->wSecPerTrk = rb_htole16(ipod->sectors_per_track);
     pFAT32BootSect->wNumHeads = rb_htole16(ipod->num_heads);
-    pFAT32BootSect->dHiddSec = rb_htole16(ipod->pinfo[partition].start);
+    pFAT32BootSect->dHiddSec = rb_htole32(ipod->pinfo[partition].start);
     pFAT32BootSect->dTotSec32 = rb_htole32(TotalSectors);
     pFAT32BootSect->dFATSz32 = rb_htole32(FatSize);
     pFAT32BootSect->wExtFlags = rb_htole16(0);
@@ -370,10 +370,11 @@ int format_partition(struct ipod_t* ipod, int partition)
 
     VolumeId = get_volume_id( );
 
-    /* Only support hard disks at the moment */
-    if ( ipod->sector_size != 512 )
+    /* 512, or 2048 as an iPod Video 5.5 reports under Apple's software
+       (M1-XTP; iTunes for Windows formats those at 2048 too) */
+    if ( ipod->sector_size != 512 && ipod->sector_size != 2048 )
     {
-        fprintf(stderr,"[ERR]  Only disks with 512 bytes per sector are supported.\n");
+        fprintf(stderr,"[ERR]  Only disks with 512 or 2048 bytes per sector are supported.\n");
         return -1;
     }
     BytesPerSect = ipod->sector_size;
@@ -481,16 +482,18 @@ int format_partition(struct ipod_t* ipod, int partition)
 
     fprintf(stderr,"[INFO] Initialising reserved sectors and FATs...\n" );
 
-    /* Create the boot sector structure */
+    /* Create the boot sector structure (each in a whole sector of zeros:
+       the signatures sit at 510 and 508 whatever the sector size) */
+    memset(ipod->sectorbuf, 0, 2 * BytesPerSect);
     create_boot_sector(ipod->sectorbuf, ipod, partition);
-    create_fsinfo(ipod->sectorbuf + 512);
+    create_fsinfo(ipod->sectorbuf + BytesPerSect);
 
     /* Write boot sector and fsinfo at start of partition */
     if (ipod_seek(ipod, ipod->pinfo[partition].start * ipod->sector_size) < 0) {
         fprintf(stderr,"[ERR]  Seek failed\n");
         return -1;
     }
-    if (ipod_write(ipod,512 * 2) < 0) {
+    if (ipod_write(ipod,BytesPerSect * 2) < 0) {
         perror("[ERR]  Write failed (first copy of bootsect/fsinfo)\n");
         return -1;
     }
@@ -500,12 +503,14 @@ int format_partition(struct ipod_t* ipod, int partition)
         fprintf(stderr,"[ERR]  Seek failed\n");
         return -1;
     }
-    if (ipod_write(ipod,512 * 2) < 0) {
+    if (ipod_write(ipod,BytesPerSect * 2) < 0) {
         perror("[ERR]  Write failed (first copy of bootsect/fsinfo)\n");
         return -1;
     }
 
-    /* Create the first FAT sector */
+    /* Create the first FAT sector (on zeros: the buffer still held the boot
+       sector, whose bytes would read as taken clusters) */
+    memset(ipod->sectorbuf, 0, BytesPerSect);
     create_firstfatsector(ipod->sectorbuf);
     
     /* Write the first fat sector in the right places */
@@ -517,7 +522,7 @@ int format_partition(struct ipod_t* ipod, int partition)
             return -1;
         }
 
-        if (ipod_write(ipod,512) < 0) {
+        if (ipod_write(ipod,BytesPerSect) < 0) {
             perror("[ERR]  Write failed (first copy of bootsect/fsinfo)\n");
             return -1;
         }

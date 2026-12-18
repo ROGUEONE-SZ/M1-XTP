@@ -14,7 +14,7 @@ cube.c
 cue_playlist.c
 dart_scorer.c
 dict.c
-eq_optimizer.c
+/* eq_optimizer.c  M1-XTP: no EQ Optimizer (Equalizer is a preset list) */
 file_picker.c
 jackpot.c
 keybox.c
@@ -156,6 +156,14 @@ oscilloscope.c
 pegbox.c
 periodic_table.c
 pong.c
+#if defined(HAVE_LCD_COLOR) && (CONFIG_KEYPAD == IPOD_4G_PAD)
+/* M1-XTP: Extras > Games */
+m1x_snake.c
+m1x_pong.c
+m1x_ttt.c
+m1x_tune.c
+m1x_brick.c
+#endif
 sliding_puzzle.c
 snake.c
 snake2.c

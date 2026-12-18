@@ -69,6 +69,8 @@
 #include "skin_engine.h"
 #include "statusbar-skinned.h"
 #include "skin_display.h"
+#include "m1x_quick.h"
+#include "m1x_coverwall.h"
 
 static bool dirty[NB_SCREENS];
 
@@ -515,6 +517,7 @@ void wps_display_images(struct gui_wps *gwps, struct viewport* vp)
         aa->draw_handle = -1;
     }
 #endif
+    m1x_coverwall_draw(display, vp);   /* M1-XTP: %rw, if this viewport has it */
     struct skin_token_list *list = SKINOFFSETTOPTR(get_skin_buffer(data), data->images);
     while (list)
     {
@@ -852,6 +855,50 @@ bool skin_has_sbs(struct gui_wps *gwps)
     return draw;
 }
 
+/* M1-XTP: the DJ Droid on Now Playing follows the music level M1X_DROID_FPS
+ * times a second (the rest of the screen keeps its normal 5 a second). Only the
+ * droid's own viewports (labels starting "dj") go to the LCD then, not the whole
+ * screen, and nothing is redrawn while paused. The cost is measured for the log
+ * (m1x_quick.c). */
+#define M1X_DROID_FPS 10
+struct m1x_droid_stats m1x_droid;
+
+static bool m1x_droid_rect(struct gui_wps *gwps, int *x, int *y, int *w, int *h)
+{
+    struct wps_data *data = gwps->data;
+    char *skin_buffer = get_skin_buffer(data);
+    int x0 = LCD_WIDTH, y0 = LCD_HEIGHT, x1 = 0, y1 = 0;
+    struct skin_element *viewport;
+    for (viewport = SKINOFFSETTOPTR(skin_buffer, data->tree); viewport;
+         viewport = SKINOFFSETTOPTR(skin_buffer, viewport->next))
+    {
+        struct skin_viewport *svp = SKINOFFSETTOPTR(skin_buffer, viewport->data);
+        if (!svp || svp->label == VP_DEFAULT_LABEL ||
+            (svp->hidden_flags & (VP_DRAW_HIDDEN|VP_NEVER_VISIBLE)))
+            continue;
+        char *label = SKINOFFSETTOPTR(skin_buffer, svp->label);
+        if (!label || label[0] != 'd' || label[1] != 'j')
+            continue;
+        x0 = MIN(x0, svp->vp.x);
+        y0 = MIN(y0, svp->vp.y);
+        x1 = MAX(x1, svp->vp.x + svp->vp.width);
+        y1 = MAX(y1, svp->vp.y + svp->vp.height);
+    }
+    if (x1 <= x0 || y1 <= y0)
+        return false;
+    *x = x0; *y = y0; *w = x1 - x0; *h = y1 - y0;
+    return true;
+}
+
+static unsigned long m1x_usec(void)
+{
+#ifdef USEC_TIMER
+    return USEC_TIMER;
+#else
+    return current_tick * (1000000 / HZ);
+#endif
+}
+
 /* Enter button loop updating peak meter at a high refresh rate */
 int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
 {
@@ -864,23 +911,99 @@ int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
 
     long next_refresh = current_tick;
     long timeout_tick = current_tick + timeout;
+    int fps = skin == WPS ? M1X_DROID_FPS : PEAK_METER_FPS;
 
     while (true)
     {
-        int action = get_action(context, TIMEOUT_NOBLOCK);
-        if (action != ACTION_NONE || !(TIME_BEFORE(current_tick, timeout_tick)))
-            return action;
+        int action;
+        if (skin == WPS)
+        {
+            /* M1-XTP: sleep until the next droid frame is due (or a button),
+             * instead of waking every tick to poll: 10 wake-ups a second */
+            long left = timeout_tick - current_tick;
+            if (left <= 0)
+                return get_action(context, TIMEOUT_NOBLOCK);
+            /* paused or stopped, the droid is still; screen off (in a pocket),
+             * nobody sees it: just wait for a button */
+            if ((audio_status() & (AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE)) != AUDIO_STATUS_PLAY
+                || !lcd_active())
+                return get_action(context, left);
+            long wait = next_refresh - current_tick;
+            action = get_action(context, wait > 0 ? MIN(wait, left) : TIMEOUT_NOBLOCK);
+            if (action != ACTION_NONE)
+                return action;
+            if (TIME_BEFORE(current_tick, next_refresh))
+                continue;
+            peak_meter_peek(); /* the level now */
+        }
+        else
+        {
+            action = get_action(context, TIMEOUT_NOBLOCK);
+            if (action != ACTION_NONE || !(TIME_BEFORE(current_tick, timeout_tick)))
+                return action;
 
-        peak_meter_peek(); /* Read peak values */
-        sleep(0); /* Sleep until end of current tick. */
+            peak_meter_peek(); /* Read peak values */
+            sleep(0); /* Sleep until end of current tick. */
 
-        if (TIME_BEFORE(current_tick, next_refresh))
-            continue;
+            if (TIME_BEFORE(current_tick, next_refresh))
+                continue;
+        }
 
         FOR_NB_SCREENS(i)
-            if (skin_get_gwps(skin, i)->data->peak_meter_enabled)
+        {
+            struct gui_wps *gwps = skin_get_gwps(skin, i);
+            if (!gwps->data->peak_meter_enabled)
+                continue;
+            int x, y, w, h;
+            if (skin == WPS && skins_needs_full_update_peek(skin, i))
+            {
+                /* a new song (or a mode change) is waiting: the full update
+                 * belongs to the normal refresh, not to a droid frame, which
+                 * would clear the flag and leave the old title and cover */
+                skin_update(skin, i, SKIN_REFRESH_NON_STATIC);
+            }
+            else if (skin == WPS && m1x_droid_rect(gwps, &x, &y, &w, &h))
+            {
+                /* the head's pose is one of 5 bands: redraw only when it
+                 * changed. (The record and the reels are %rz, drawn by the
+                 * normal refresh, not here: counting their quarter-second
+                 * steps redrew an unchanged head four times a second.) */
+                static int last_key[NB_SCREENS] = { [0 ... NB_SCREENS-1] = -1 };
+                int l, r;
+                peak_meter_current_vals(&l, &r);
+                int key = m1x_droid_level(l, 5) * 1000;
+                if (key == last_key[i])
+                {
+                    m1x_droid.same++;
+                    continue;
+                }
+                last_key[i] = key;
+                unsigned long t0 = m1x_usec();
+                skin_render(gwps, SKIN_REFRESH_PEAK_METER);
+                screens[i].set_viewport(NULL);
+                screens[i].update_rect(x, y, w, h);
+                unsigned long us = m1x_usec() - t0;
+                m1x_droid.frames++;
+                m1x_droid.levels[key / 1000]++;
+                m1x_droid.us += us;
+                if (us > m1x_droid.us_max)
+                    m1x_droid.us_max = us;
+                if (m1x_droid.last_tick)
+                    m1x_droid.ticks += current_tick - m1x_droid.last_tick < HZ ?
+                                        current_tick - m1x_droid.last_tick : 0;
+                m1x_droid.last_tick = current_tick;
+                if (m1x_pcm_underruns != m1x_droid.underruns_seen)
+                {
+                    m1x_droid.underruns += m1x_pcm_underruns - m1x_droid.underruns_seen;
+                    m1x_droid.underruns_seen = m1x_pcm_underruns;
+                }
+            }
+            else
                 skin_update(skin, i, SKIN_REFRESH_PEAK_METER);
+        }
 
-        next_refresh += HZ/PEAK_METER_FPS;
+        next_refresh += HZ/fps;
+        if (TIME_BEFORE(next_refresh, current_tick))
+            next_refresh = current_tick;   /* fell behind: don't race to catch up */
     }
 }

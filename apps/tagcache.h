@@ -166,6 +166,15 @@ void do_tagcache_build(const char *path[]);
 const char* tagcache_tag_to_str(int tag);
 
 bool tagcache_find_index(struct tagcache_search *tcs, const char *filename);
+/* M1-XTP: drop a deleted file from the database now (disk and RAM) */
+bool tagcache_m1x_forget(const char *filename);
+long tagcache_m1x_find(const char *filename);   /* entry of a file, -1: none */
+bool tagcache_m1x_forget_idx(long idx_id);
+bool tagcache_m1x_locked(void);                 /* a delete must wait */
+/* M1-XTP: how many times the database has been committed (changes after a rebuild) */
+long tagcache_m1x_commitid(void);
+/* M1-XTP: the library is being refreshed (after start-up, or Refresh Music Library) */
+bool tagcache_m1x_busy(void);
 bool tagcache_check_clauses(struct tagcache_search *tcs,
                             struct tagcache_search_clause **clause, int count);
 bool tagcache_search(struct tagcache_search *tcs, int tag);
@@ -214,4 +223,7 @@ bool tagcache_update(void);
 bool tagcache_rebuild(void);
 int tagcache_get_max_commit_step(void);
 #endif
+/* M1-XTP: present while files may have changed since the last full scan */
+#define M1X_RESCAN_FILE "/.m1xtp/db-rescan"
+
 #endif

@@ -105,6 +105,15 @@ enum charge_state_type charge_state = DISCHARGING;
 #endif /* CONFIG_CHARGING */
 
 static int shutdown_timeout = 0;
+static bool m1x_shutdown_is_reboot = false;
+
+/* M1-XTP: the clean shutdown is visibly waiting for the database save (the
+ * droid is up): give it another 20 s before the forced power off */
+void m1x_shutdown_extend(void)
+{
+    if (shutdown_timeout > 0 && shutdown_timeout < HZ*20)
+        shutdown_timeout = HZ*20;
+}
 
 void handle_auto_poweroff(void);
 static int poweroff_timeout = 0;
@@ -244,7 +253,7 @@ int battery_current(void)
     /* While charging we must report the charging current. */
     if (charging_state()) {
         current = CURRENT_MAX_CHG - current;
-        current = MIN(current, 1);
+        current = MAX(current, 1); /* at least 1 mA: a divisor */
     }
 #endif
 
@@ -725,7 +734,13 @@ static inline void power_thread_step(void)
         shutdown_timeout -= POWER_THREAD_STEP_TICKS;
 
         if (shutdown_timeout <= 0)
+        {
+            /* M1-XTP: a Restart that took too long restarts; powering off
+             * instead left the iPod asleep until a button was pressed */
+            if (m1x_shutdown_is_reboot)
+                system_reboot();
             power_off();
+        }
     }
 
 #ifdef HAVE_RTC_ALARM
@@ -1115,6 +1130,7 @@ void sys_poweroff(void)
 {
 #ifndef BOOTLOADER
     logf("sys_poweroff()");
+    m1x_shutdown_is_reboot = false;
     sys_shutdown_common();
     queue_broadcast(SYS_POWEROFF, 0);
 #endif
@@ -1125,6 +1141,7 @@ void sys_reboot(void)
 {
 #ifndef BOOTLOADER
     logf("sys_reboot()");
+    m1x_shutdown_is_reboot = true;
     sys_shutdown_common();
     queue_broadcast(SYS_REBOOT, 0);
 #endif
@@ -1159,6 +1176,12 @@ static void set_sleep_timer(int seconds)
         sleeptimer_endtick = 0;
     }
     sleeptimer_duration = seconds;
+}
+
+/* M1-XTP: "End of album" in the Sleep Timer */
+void m1x_sleep_now(void)
+{
+    set_sleep_timer(1);
 }
 
 bool get_sleep_timer_active(void)

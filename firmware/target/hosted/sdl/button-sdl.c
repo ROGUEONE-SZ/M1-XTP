@@ -373,6 +373,82 @@ int sdl_event_filter(void *userdata, SDL_Event * event)
 }
 #endif
 
+#ifdef SIMULATOR
+/* M1-XTP: scriptable control pipe for the simulator only.
+ * Start rockboxui with M1X_CTL=/path/to/fifo, then write lines such as
+ *   down | up | select | menu | play | left | right | dump
+ *   long <button>   (hold ~1.5 s)      wait <ms>
+ * Each line becomes the same SDL key events a person would press, so no
+ * macOS Screen Recording / Accessibility permission is needed. "dump"
+ * saves the screen as dump_NNNN.bmp in the simdisk root. */
+#include <string.h>
+#include <sys/stat.h>
+
+static SDL_Keycode m1x_key(const char *name)
+{
+    static const struct { const char *n; SDL_Keycode k; } map[] = {
+        { "menu", SDLK_ESCAPE }, { "select", SDLK_RETURN },
+        { "play", SDLK_SPACE },  { "left", SDLK_LEFT },
+        { "right", SDLK_RIGHT }, { "up", SDLK_UP },
+        { "down", SDLK_DOWN },   { "dump", SDLK_F5 },
+        { "usb", USB_KEY },      /* plug in / unplug USB */
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        if (!strcmp(name, map[i].n))
+            return map[i].k;
+    return SDLK_UNKNOWN;
+}
+
+static void m1x_press(SDL_Keycode key, int hold_ms)
+{
+    SDL_Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SDL_KEYDOWN;
+    ev.key.state = SDL_PRESSED;
+    ev.key.keysym.sym = key;
+    SDL_PushEvent(&ev);
+    SDL_Delay(hold_ms);
+    ev.type = SDL_KEYUP;
+    ev.key.state = SDL_RELEASED;
+    SDL_PushEvent(&ev);
+    SDL_Delay(150); /* let the UI settle between presses */
+}
+
+static int m1x_ctl_thread(void *path)
+{
+    char line[64], arg[32];
+    mkfifo((const char *)path, 0600); /* fine if it already exists */
+    for (;;) {
+        FILE *f = fopen((const char *)path, "r"); /* blocks for a writer */
+        if (!f)
+            return 0;
+        while (fgets(line, sizeof(line), f)) {
+            char cmd[32] = "";
+            int n;
+            arg[0] = '\0';
+            if (sscanf(line, "%31s %31s", cmd, arg) < 1)
+                continue;
+            if (!strcmp(cmd, "wait") && (n = atoi(arg)) > 0)
+                SDL_Delay(n);
+            else if (!strcmp(cmd, "long") && m1x_key(arg) != SDLK_UNKNOWN)
+                m1x_press(m1x_key(arg), 1500);
+            else if (m1x_key(cmd) != SDLK_UNKNOWN)
+                m1x_press(m1x_key(cmd), 80);
+            else
+                printf("M1X_CTL: unknown command '%s'\n", cmd);
+        }
+        fclose(f);
+    }
+}
+
+static void m1x_ctl_start(void)
+{
+    const char *path = getenv("M1X_CTL");
+    if (path && *path)
+        SDL_CreateThread(m1x_ctl_thread, "m1x_ctl", (void *)path);
+}
+#endif /* SIMULATOR */
+
 void gui_message_loop(void)
 {
     SDL_Event event;
@@ -695,5 +771,6 @@ void button_init_device(void)
         sdl_focus_cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND);
     if (!sdl_arrow_cursor)
         sdl_arrow_cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
+    m1x_ctl_start();
 #endif
 }

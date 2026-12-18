@@ -20,6 +20,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include "config.h"
+#include "string-extra.h"
 #include "lcd.h"
 #include "font.h"
 #include "button.h"
@@ -47,25 +48,30 @@
 
 void list_draw(struct screen *display, struct gui_synclist *list);
 
+/* M1-XTP: a count of theme changes, not a tick: a change in the same tick
+ * as a list's setup (the Split themes switch the list's area with %VI while
+ * a new menu first renders) was not "after" it, so the list kept the old
+ * area and cleared only part of each row. dirty_tick holds the count the
+ * list was set up at. */
 static long last_dirty_tick;
 static struct viewport parent[NB_SCREENS];
 static struct gui_synclist *current_lists;
 
 static bool list_is_dirty(struct gui_synclist *list)
 {
-    return TIME_BEFORE(list->dirty_tick, last_dirty_tick);
+    return list->dirty_tick != last_dirty_tick;
 }
 
 static void list_force_reinit(unsigned short id, void *param)
 {
     (void)id;
     (void)param;
-    last_dirty_tick = current_tick;
+    last_dirty_tick++;
 }
 
 void list_init(void)
 {
-    last_dirty_tick = current_tick;
+    last_dirty_tick = 1;
     add_event(GUI_EVENT_THEME_CHANGED, list_force_reinit);
 }
 
@@ -119,7 +125,11 @@ void list_init_item_height(struct gui_synclist *list, enum screen_type screen)
     else
         list->line_height[screen] = line_height + global_settings.list_line_padding;
 #else
-    list->line_height[screen] = line_height;
+    /* M1-XTP: themes may add padding on non-touch targets too; auto = none */
+    if (global_settings.list_line_padding > 0)
+        list->line_height[screen] = line_height + global_settings.list_line_padding;
+    else
+        list->line_height[screen] = line_height;
 #endif
 }
 
@@ -154,6 +164,8 @@ void gui_synclist_init(struct gui_synclist * gui_list,
     )
 {
     gui_list->callback_get_item_icon = NULL;
+    gui_list->callback_get_item_opens = NULL;
+    gui_list->callback_get_item_ticked = NULL;
     gui_list->callback_get_item_name = callback_get_item_name;
     gui_list->callback_speak_item = NULL;
     gui_list->callback_draw_item = NULL;
@@ -460,6 +472,11 @@ int  gui_synclist_get_sel_pos(struct gui_synclist * lists)
 {
     return lists->selected_item;
 }
+void gui_synclist_set_opens_callback(struct gui_synclist *lists, list_get_opens *opens_callback)
+{
+    lists->callback_get_item_opens = opens_callback;
+}
+
 void gui_synclist_set_icon_callback(struct gui_synclist * lists,
                                     list_get_icon icon_callback)
 {
@@ -603,6 +620,136 @@ static void _lists_uiviewport_update_callback(unsigned short id,
         gui_synclist_draw(current_lists);
 }
 
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+/* ---------------------------------------------- M1-XTP quick-scroll letter
+ * Spinning the wheel fast through a long list (40+ items) shows the first
+ * letter of the selected item in a box in the middle, as on an iPod. It goes
+ * 0.7 s after the wheel stops (a redraw is posted). The big font loads the
+ * first time, with room for 40 glyphs. */
+#include "font.h"
+#include "timeout.h"
+#ifdef SIMULATOR
+#include <stdlib.h>
+#endif
+#define M1X_LETTER_MIN_ITEMS 40
+#define M1X_LETTER_BOX 64
+static int m1x_letter_font = -1;
+static bool m1x_letter_shown;
+static struct timeout m1x_letter_tmo;
+static long m1x_letter_last;          /* previous wheel step */
+
+static char m1x_letter_text[8];
+
+static void m1x_letter_draw(void)
+{
+    const char *letter = m1x_letter_text;
+    if (m1x_letter_font < 0)
+    {
+        m1x_letter_font = font_load_ex(FONT_DIR "/30-Inter-ExtraBold.fnt", 0, 40);
+        if (m1x_letter_font < 0)
+            m1x_letter_font = FONT_UI;
+    }
+    struct screen *d = &screens[SCREEN_MAIN];
+    d->scroll_stop();      /* a scrolling selected line would paint over the box */
+    struct viewport *old = d->set_viewport(NULL);
+    int x = (LCD_WIDTH - M1X_LETTER_BOX) / 2, y = (LCD_HEIGHT - M1X_LETTER_BOX) / 2 + 10;
+    d->set_drawmode(DRMODE_SOLID);
+    d->set_foreground(global_settings.fg_color);
+    d->fillrect(x + 4, y, M1X_LETTER_BOX - 8, M1X_LETTER_BOX);       /* rounded box */
+    d->fillrect(x, y + 4, M1X_LETTER_BOX, M1X_LETTER_BOX - 8);
+    d->fillrect(x + 1, y + 2, M1X_LETTER_BOX - 2, M1X_LETTER_BOX - 4);
+    d->fillrect(x + 2, y + 1, M1X_LETTER_BOX - 4, M1X_LETTER_BOX - 2);
+    int w = 0, h = 0;
+    font_getstringsize(letter, &w, &h, m1x_letter_font);
+    struct viewport vp;
+    viewport_set_defaults(&vp, SCREEN_MAIN);
+    vp.x = x; vp.y = y; vp.width = M1X_LETTER_BOX; vp.height = M1X_LETTER_BOX;
+    vp.font = m1x_letter_font;
+    vp.fg_pattern = global_settings.bg_color;
+    vp.bg_pattern = global_settings.fg_color;
+    vp.flags &= ~VP_FLAG_ALIGNMENT_MASK;
+    d->set_viewport(&vp);
+    d->set_drawmode(DRMODE_FG);
+    d->putsxy((M1X_LETTER_BOX - w) / 2, (M1X_LETTER_BOX - h) / 2, letter);
+    d->set_drawmode(DRMODE_SOLID);
+    d->set_viewport(NULL);
+    d->update_rect(x, y, M1X_LETTER_BOX, M1X_LETTER_BOX);
+    d->set_viewport(old);
+}
+
+/* the themed list repaints on every status-bar update: put the box back on top */
+static void m1x_letter_after_update(unsigned short id, void *data)
+{
+    (void)id; (void)data;
+    if (m1x_letter_shown)
+        m1x_letter_draw();
+}
+
+static int m1x_letter_expire(struct timeout *tmo)
+{
+    (void)tmo;
+    /* gone now, whichever screen gets the redraw (the box must not follow a
+     * song opened within the 0.7 s onto Now Playing) */
+    m1x_letter_shown = false;
+    button_queue_post(BUTTON_REDRAW, 0);   /* the list redraws without the box */
+    return 0;
+}
+
+/* the letter font, loaded at start-up before any music is buffered: loaded at
+ * the first fast spin it would read the disk and take memory from the music
+ * buffer (a gap in the music) */
+void m1x_letter_font_preload(void)
+{
+    if (m1x_letter_font < 0)
+    {
+        m1x_letter_font = font_load_ex(FONT_DIR "/30-Inter-ExtraBold.fnt", 0, 40);
+        if (m1x_letter_font < 0)
+            m1x_letter_font = FONT_UI;
+    }
+}
+
+static void m1x_letter_show(struct gui_synclist *lists, int modifier)
+{
+    bool fast = modifier > 1 || TIME_BEFORE(current_tick, m1x_letter_last + HZ/10);
+#ifdef SIMULATOR
+    if (getenv("M1X_FASTWHEEL"))         /* screenshots: the simulator's wheel is slow */
+        fast = true;
+#endif
+    m1x_letter_last = current_tick;
+    if (lists->nb_items < M1X_LETTER_MIN_ITEMS || !lists->callback_get_item_name)
+        return;
+    if (!fast && !m1x_letter_shown)
+        return;
+    char buf[MAX_PATH];
+    const char *name = lists->callback_get_item_name(lists->selected_item, lists->data,
+                                                      buf, sizeof buf);
+    if (!name)
+        return;
+    while (*name == ' ')
+        name++;
+    char letter[8];
+    const unsigned char *p = (const unsigned char *)name;
+    int n = 1;
+    if (*p >= 0xC0)                       /* a UTF-8 letter: copy its bytes */
+        while (p[n] >= 0x80 && p[n] < 0xC0 && n < 4)
+            n++;
+    memcpy(letter, name, n);
+    letter[n] = '\0';
+    if (n == 1 && letter[0] >= 'a' && letter[0] <= 'z')
+        letter[0] -= 'a' - 'A';
+    if (!letter[0])
+        return;
+    static bool hooked;
+    if (!hooked)
+        hooked = add_event(GUI_EVENT_ACTIONUPDATE, m1x_letter_after_update);
+
+    strlcpy(m1x_letter_text, letter, sizeof m1x_letter_text);
+    m1x_letter_draw();
+    m1x_letter_shown = true;
+    timeout_register(&m1x_letter_tmo, m1x_letter_expire, HZ*7/10, 0);
+}
+#endif
+
 bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
 {
     int action = *actionptr;
@@ -659,6 +806,9 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
     switch (action)
     {
         case ACTION_REDRAW:
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+            m1x_letter_shown = false;
+#endif
             gui_synclist_draw(lists);
             return true;
 
@@ -700,6 +850,9 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
             if (button_queue_count() < FRAMEDROP_TRIGGER)
 #endif
                 gui_synclist_draw(lists);
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+            m1x_letter_show(lists, next_item_modifier);
+#endif
             yield();
             *actionptr = ACTION_STD_PREV;
             return true;
@@ -713,6 +866,9 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
             if (button_queue_count() < FRAMEDROP_TRIGGER)
 #endif
                 gui_synclist_draw(lists);
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+            m1x_letter_show(lists, next_item_modifier);
+#endif
             yield();
             *actionptr = ACTION_STD_NEXT;
             return true;
@@ -912,6 +1068,7 @@ bool simplelist_show_list(struct simplelist_info *info)
 
     gui_synclist_set_icon_callback(&lists, info->get_icon);
     gui_synclist_set_voice_callback(&lists, info->get_talk);
+    lists.callback_get_item_ticked = info->get_ticked;
 #ifdef HAVE_LCD_COLOR
     gui_synclist_set_color_callback(&lists, info->get_color);
     if (info->selection_color)
@@ -953,7 +1110,8 @@ bool simplelist_show_list(struct simplelist_info *info)
                 gui_synclist_set_nb_items(&lists,
                         simplelist_line_count*info->selection_size);
         }
-        if (action == ACTION_STD_CANCEL)
+        /* M1-XTP: Menu goes back here too, as everywhere on an iPod */
+        if (action == ACTION_STD_CANCEL || action == ACTION_STD_MENU)
         {
             info->selection = -1;
             break;
@@ -1024,5 +1182,6 @@ void simplelist_info_init(struct simplelist_info *info, char* title,
     info->selection_color = NULL;
 #endif
     info->callback_data = data;
+    info->get_ticked = NULL;
     simplelist_line_count = 0;
 }

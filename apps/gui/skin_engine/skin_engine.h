@@ -84,6 +84,7 @@ struct viewport *skin_get_info_vp(enum skinnable_screens skin,
 void gui_sync_skin_init(void);
 
 bool skin_do_full_update(enum skinnable_screens skin, enum screen_type screen);
+bool skins_needs_full_update_peek(enum skinnable_screens skin, enum screen_type screen);
 void skin_request_full_update(enum skinnable_screens skin);
 void skin_request_update_locked(bool locked);
 

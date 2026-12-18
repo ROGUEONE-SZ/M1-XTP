@@ -37,12 +37,27 @@
 #include "led.h"
 #include "appevents.h"
 #include "usb_screen.h"
+#include "m1x_bootlog.h"
+#include "powermgmt.h"
+#include "power.h"
+#include "string-extra.h"
+#include "tagcache.h"
+#include "dircache.h"
+#include "file.h"
+#include "version.h"
+#ifndef SIMULATOR
+extern long m1x_usb_t_connect, m1x_usb_t_granted;
+extern int m1x_usb_acks_expected, m1x_usb_reconnects;
+int m1x_usb_acks_left(void);
+#endif
+#include "m1x_daynight.h"
 #include "skin_engine/skin_engine.h"
 #include "playlist.h"
 #include "misc.h"
 #include "icons.h"
 
 #include "bitmaps/usblogo.h"
+#include "m1x_bootanim.h"
 
 #ifdef HAVE_REMOTE_LCD
 #include "bitmaps/remote_usblogo.h"
@@ -51,6 +66,74 @@
 #if CONFIG_STORAGE_HAS(MMC)
 #include "ata_mmc.h"
 #endif
+
+/* M1-XTP: the droid logo is up and draws its own status line under it;
+   the keypad mode shows there only after it is changed on the wheel */
+static bool m1x_usb_logo = false;
+static bool m1x_mode_shown = false;
+static long m1x_mode_until;
+static long m1x_usb_entered;
+
+#ifndef SIMULATOR
+bool usb_storage_m1x_ejected(void);
+bool m1x_usb_disk_granted(void);
+#endif
+
+/* M1-XTP: 0 waiting for the computer, 1 the computer has the disk, 2 it ejected
+ * the disk (OK to unplug), 3 waiting for the database to let go of the disk */
+static int m1x_usb_state(void)
+{
+#ifdef SIMULATOR
+#ifdef HAVE_TAGCACHE
+    if (tagcache_m1x_busy())   /* screenshots of the library's wait */
+        return 3;
+#endif
+    /* screenshots: connecting, connected at 3 s, ejected at 7 s */
+    long t = current_tick - m1x_usb_entered;
+    return t < 3 * HZ ? 0 : t < 7 * HZ ? 1 : 2;
+#else
+    if (!m1x_usb_disk_granted())
+    {
+#ifdef HAVE_TAGCACHE
+        if (TIME_AFTER(current_tick, m1x_usb_entered + HZ) && tagcache_m1x_busy())
+            return 3;
+#endif
+        return 0;
+    }
+    return usb_storage_m1x_ejected() ? 2 : 1;
+#endif
+}
+
+static void m1x_usb_battery(char *buf, size_t n)
+{
+    int pct = battery_level();
+#if CONFIG_CHARGING
+    if (charging_state())
+        snprintf(buf, n, "Charging  %d%%", pct);
+    else if (charger_inserted() && pct >= 90)
+        strlcpy(buf, "Fully charged", n);
+    else
+#endif
+        snprintf(buf, n, "Battery  %d%%", pct);
+}
+
+/* draws the screen again if what it says has changed (or always when forced) */
+static bool m1x_usb_redraw(bool force)
+{
+    static int last_state = -1;
+    static char last_batt[24];
+    char batt[24];
+    int st = m1x_usb_state();
+    m1x_usb_battery(batt, sizeof batt);
+    if (!force && st == last_state && !strcmp(batt, last_batt))
+        return true;
+    if (!m1x_bootanim_draw_usb(st, batt))
+        return false;
+    last_state = st;
+    strlcpy(last_batt, batt, sizeof last_batt);
+    lcd_update();
+    return true;
+}
 
 struct usb_screen_vps_t
 {
@@ -65,6 +148,15 @@ struct usb_screen_vps_t
 int usb_keypad_mode;
 static void draw_usb_keypad_mode(struct viewport *title)
 {
+    if (m1x_usb_logo)
+    {   /* the keypad mode only shows once it is changed on the wheel */
+        /* the new keypad mode for 2 s, then the status again */
+        m1x_bootanim_draw_logo_status((const char *)str(keypad_mode_name_get(usb_keypad_mode)));
+        m1x_mode_shown = true;
+        m1x_mode_until = current_tick + 2 * HZ;
+        lcd_update();
+        return;
+    }
     struct screen *screen = &screens[SCREEN_MAIN];
     struct viewport *last_vp = screen->set_viewport(title);
     screen->clear_viewport();
@@ -104,6 +196,14 @@ static void handle_usb_events(struct viewport *title)
         }
         if (button == SYS_USB_DISCONNECTED)
             return;
+        /* M1-XTP: connecting -> connected -> OK to disconnect, and the battery */
+        if (m1x_usb_logo && m1x_mode_shown && TIME_AFTER(current_tick, m1x_mode_until))
+        {
+            m1x_mode_shown = false;
+            m1x_usb_redraw(true);
+        }
+        else if (m1x_usb_logo && !m1x_mode_shown)
+            m1x_usb_redraw(button == BUTTON_REDRAW);
         if (button == SYS_CHARGER_DISCONNECTED)
             reset_runtime();
 
@@ -140,7 +240,9 @@ static void usb_screen_fix_viewports(struct screen *screen,
         logo_height = BMPHEIGHT_usblogo;
     }
 
-    viewportmanager_theme_enable(screen->screen_type, true, parent);
+    /* M1-XTP: with the droid logo the screen is ours alone: no theme status bar */
+    viewportmanager_theme_enable(screen->screen_type,
+            !(screen->screen_type == SCREEN_MAIN && m1x_bootanim_has_logo()), parent);
 
     if (logo_width  > parent->width)
         logo_width  = parent->width;
@@ -214,6 +316,14 @@ static void usb_screens_draw(struct usb_screen_vps_t *usb_screen_vps_ar)
         last_vp = screen->set_viewport(parent);
         screen->clear_viewport();
         screen->backlight_on();
+        /* M1-XTP: the droid and "M1-XTP" from the startup animation */
+        if (i == SCREEN_MAIN && m1x_usb_redraw(true))
+        {
+            m1x_usb_logo = true;
+            m1x_mode_shown = false;
+            screen->set_viewport(last_vp);
+            continue;
+        }
         screen->set_viewport(logo);
         screen->bmp(logos[i], 0, 0);
         screen->set_viewport(last_vp);
@@ -243,6 +353,20 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
     touchscreen_set_mode(TOUCHSCREEN_BUTTON);
 #endif
 
+    enum current_activity m1x_from = get_current_activity();
+    m1x_usb_entered = current_tick;
+    /* what the iPod was busy with when it was plugged in */
+    int m1x_db = 0, m1x_dc = 0;
+#ifdef HAVE_TAGCACHE
+    m1x_db = (tagcache_m1x_busy() ? 1 : 0) + (tagcache_get_commit_step() > 0 ? 2 : 0);
+#endif
+#ifdef HAVE_DIRCACHE
+    {
+        struct dircache_info dci;
+        dircache_get_info(&dci);
+        m1x_dc = dci.status;      /* 0 off, 1 scanning, 2 ready */
+    }
+#endif
     push_current_activity(ACTIVITY_USBSCREEN);
 
 #ifdef USB_ENABLE_HID
@@ -278,6 +402,16 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
     usb_acknowledge(SYS_USB_CONNECTED_ACK, seqnum);
     usb_screens_draw(usb_screen_vps_ar);
     handle_usb_events(title);
+    /* M1-XTP: read now, before anything else touches them */
+    long m1x_t_unplug = current_tick;
+#ifdef SIMULATOR   /* the simulator's USB has no acknowledgements */
+    long m1x_t_conn = m1x_t_unplug, m1x_t_grant = m1x_t_unplug;
+    int m1x_acks = 0, m1x_left = 0, m1x_reconn = 0;
+#else
+    long m1x_t_conn = m1x_usb_t_connect, m1x_t_grant = m1x_usb_t_granted;
+    int m1x_acks = m1x_usb_acks_expected, m1x_left = m1x_usb_acks_left();
+    int m1x_reconn = m1x_usb_reconnects;
+#endif
 
 #if defined(USB_ENABLE_HID)
     if (global_settings.usb_hid)
@@ -300,6 +434,27 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
         settings_apply(true);
         /* Reload playlist */
         playlist_resume();
+        m1x_reload_from_mac(false);   /* M1-XTP: settings the Mac wrote */
+#ifdef HAVE_TAGCACHE
+        {   /* the computer may have added or removed songs: scan once */
+            int fd = open(M1X_RESCAN_FILE, O_WRONLY|O_CREAT|O_TRUNC, 0666);
+            if (fd >= 0)
+                close(fd);
+        }
+#endif
+    }
+    {   /* M1-XTP: one line per USB connection, written after it (the disk is
+         * the iPod's again): did the computer get the disk, and how fast */
+        m1x_log_rotate("/.m1xtp/usb-log.txt", "/.m1xtp/usb-log.old.txt");
+        int fd = open("/.m1xtp/usb-log.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
+        if (fd >= 0)
+        {
+            fdprintf(fd, "usb build=%s from=%d db=%d dircache=%d threads=%d unanswered=%d reconnect=%d disk_ms=%ld connected_s=%ld\n",
+                     rbversion, (int)m1x_from, m1x_db, m1x_dc, m1x_acks, m1x_left, m1x_reconn,
+                     m1x_t_grant ? (m1x_t_grant - m1x_t_conn) * 1000 / HZ : -1L,
+                     (m1x_t_unplug - m1x_t_conn) / HZ);
+            close(fd);
+        }
     }
 
     FOR_NB_SCREENS(i)

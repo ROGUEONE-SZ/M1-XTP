@@ -55,6 +55,8 @@
 
 #include "ctype.h"
 #include "plugin.h"
+#include "m1x_info.h"
+#include "tagcache.h"
 
 #if CONFIG_CHARGING
 void charging_splash(void)
@@ -760,6 +762,46 @@ static const char * id3_get_or_speak_info(int selected_item, void* data,
     }
 }
 
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+/* M1-XTP: Track Info reads like About: one "Label: value" line per field,
+ * in plain words; technical fields (path, file date, gain) are left out. */
+#define M1X_ID3_ONELINE
+static const char *m1x_id3_label(int lang)
+{
+    switch (lang)
+    {
+        case LANG_TAGNAVI_ALL_TRACKS: return "Songs";
+        case LANG_ID3_TITLE:       return "Title";
+        case LANG_ID3_ARTIST:      return "Artist";
+        case LANG_ID3_COMPOSER:    return "Composer";
+        case LANG_ID3_ALBUM:       return "Album";
+        case LANG_ID3_ALBUMARTIST: return "Album Artist";
+        case LANG_ID3_DISCNUM:     return "Disc";
+        case LANG_ID3_TRACKNUM:    return "Track";
+        case LANG_ID3_GENRE:       return "Genre";
+        case LANG_ID3_YEAR:        return "Year";
+        case LANG_ID3_LENGTH:      return "Length";
+        case LANG_ID3_PLAYLIST:    return "Playing";
+        case LANG_FORMAT:          return "Format";
+        case LANG_ID3_BITRATE:     return "Bit Rate";
+        case LANG_ID3_FREQUENCY:   return "Sample Rate";
+        case LANG_FILESIZE:        return "Size";
+        default:                   return NULL;   /* not shown */
+    }
+}
+
+static const char* m1x_id3_line_cb(int selected_item, void* data,
+                                    char *buffer, size_t buffer_len)
+{
+    struct id3view_info *info = (struct id3view_info*)data;
+    char val[MAX_PATH];
+    const char *label = m1x_id3_label(id3_headers[info->info_id[selected_item]]);
+    const char *v = id3_get_or_speak_info(selected_item * 2 + 1, data, val, sizeof val, false);
+    snprintf(buffer, buffer_len, "%s: %s", label ? label : "", v ? v : "");
+    return buffer;
+}
+#endif
+
 /* gui_synclist callback */
 static const char* id3_get_name_cb(int selected_item, void* data,
                                    char *buffer, size_t buffer_len)
@@ -768,7 +810,7 @@ static const char* id3_get_name_cb(int selected_item, void* data,
                                  buffer_len, false) ? : "";
 }
 
-static int id3_speak_item(int selected_item, void* data)
+static int __attribute__((unused)) id3_speak_item(int selected_item, void* data)
 {
     char buffer[MAX_PATH];
     selected_item &= ~1; /* Make sure it's even, to indicate the header */
@@ -778,6 +820,110 @@ static int id3_speak_item(int selected_item, void* data)
     id3_get_or_speak_info(selected_item+1, data, buffer, MAX_PATH, true);
     return 0;
 }
+
+#if defined(M1X_ID3_ONELINE) && defined(HAVE_LCD_COLOR)
+/* M1-XTP: Song Info as an info card: cover, title and artist on top, then
+ * label / value rows. Albums (track_ct > 1) get their own short table. */
+static int m1x_card_index;
+static bool m1x_card_changed(void)
+{
+    return audio_status() && playlist_get_display_index() != m1x_card_index;
+}
+
+static const char *m1x_val(struct id3view_info *info, int lang, char *buf, size_t len)
+{
+    for (unsigned i = 0; i < ARRAYLEN(id3_headers); i++)
+        if (id3_headers[i] == lang)
+        {
+            info->info_id[i] = i;
+            return id3_get_or_speak_info(i * 2 + 1, info, buf, len, false);
+        }
+    return NULL;
+}
+
+/* "3:20", "1:02:45" */
+static void m1x_add_length(struct m1x_info *c, long secs)
+{
+    if (secs >= 3600)
+        m1x_info_add(c, "Length", "%ld:%02ld:%02ld", secs / 3600, secs / 60 % 60, secs % 60);
+    else
+        m1x_info_add(c, "Length", "%ld:%02ld", secs / 60, secs % 60);
+}
+
+static int m1x_song_card(struct id3view_info *info, bool is_current)
+{
+    struct mp3entry *id3 = info->id3;
+    char b[MAX_PATH], b2[64], b3[64];
+    const char *v;
+    bool album = info->track_ct > 1;
+    struct m1x_info *c = m1x_info_begin(album ? "Album Info" : "Song Info");
+#define VAL(lang) m1x_val(info, lang, b, sizeof b)
+#define ADD(label, lang) do { if ((v = VAL(lang))) m1x_info_add(c, label, "%s", v); } while (0)
+    c->art = id3;
+    if (album)
+    {
+        strmemccpy(c->big, id3->album ? id3->album : (id3->artist ? id3->artist : ""), sizeof c->big);
+        strmemccpy(c->sub, id3->albumartist ? id3->albumartist : (id3->artist ? id3->artist : ""),
+                   sizeof c->sub);
+        m1x_info_add(c, "Songs", "%d", info->track_ct);
+        m1x_add_length(c, id3->length);          /* seconds for albums */
+        ADD("Year", LANG_ID3_YEAR);
+        ADD("Genre", LANG_ID3_GENRE);
+        ADD("Size", LANG_FILESIZE);
+    }
+    else
+    {
+        const char *t = id3->title;
+        if (!t || !*t)
+        {
+            t = strrchr(id3->path, '/');
+            t = t ? t + 1 : "";
+        }
+        strmemccpy(c->big, t, sizeof c->big);
+        strmemccpy(c->sub, id3->artist ? id3->artist : "", sizeof c->sub);
+        ADD("Album", LANG_ID3_ALBUM);
+        if (id3->albumartist && (!id3->artist || strcmp(id3->albumartist, id3->artist)))
+            ADD("Album Artist", LANG_ID3_ALBUMARTIST);
+        ADD("Composer", LANG_ID3_COMPOSER);
+        ADD("Genre", LANG_ID3_GENRE);
+        ADD("Year", LANG_ID3_YEAR);
+        ADD("Track", LANG_ID3_TRACKNUM);
+        ADD("Disc", LANG_ID3_DISCNUM);
+        m1x_add_length(c, id3->length / 1000);
+#ifdef HAVE_TAGCACHE
+        if (global_settings.runtimedb && id3->path[0])
+        {   /* plays and rating from the database */
+            long plays = id3->playcount;
+            int rating = id3->rating;
+            struct tagcache_search tcs;
+            if (!is_current && tagcache_find_index(&tcs, id3->path))
+            {
+                plays = tagcache_get_numeric(&tcs, tag_playcount);
+                rating = tagcache_get_numeric(&tcs, tag_rating);
+                tagcache_search_finish(&tcs);
+            }
+            m1x_info_add_droids(c, "Rating", (rating + 1) / 2);
+            m1x_info_add(c, "Plays", "%ld", plays);
+        }
+#endif
+        if (is_current && (v = VAL(LANG_ID3_PLAYLIST)))
+            m1x_info_add(c, "Playing", "%s", v);
+        /* "FLAC · 1411 kbps · 44.1 kHz" */
+        const char *f = VAL(LANG_FORMAT);
+        char fmt[32];
+        strmemccpy(fmt, f ? f : "", sizeof fmt);
+        const char *br = m1x_val(info, LANG_ID3_BITRATE, b2, sizeof b2);
+        const char *fr = m1x_val(info, LANG_ID3_FREQUENCY, b3, sizeof b3);
+        m1x_info_add(c, "Format", "%s%s%s%s%s", fmt, br && *fmt ? " \xC2\xB7 " : "", br ? br : "",
+                      fr && (br || *fmt) ? " \xC2\xB7 " : "", fr ? fr : "");
+        ADD("Size", LANG_FILESIZE);
+    }
+#undef ADD
+#undef VAL
+    int r = m1x_info_show(c, is_current ? m1x_card_changed : NULL);
+    return r;
+}
+#endif
 
 /* Note: If track_ct > 1, filesize value will be treated as
  * KiB (instead of Bytes), and length as s instead of ms.
@@ -805,19 +951,51 @@ bool browse_id3_ex(struct mp3entry *id3, struct playlist_info *playlist,
 refresh_info:
     info.count = 0;
     info.playlist_display_index = playlist_display_index;
+#if defined(M1X_ID3_ONELINE) && defined(HAVE_LCD_COLOR)
+    {
+        m1x_card_index = playlist_display_index;
+        int r = m1x_song_card(&info, is_curr_track_info);
+        if (r == M1X_INFO_CHANGED)
+        {   /* the next song started: show it */
+            if (is_curr_track_info && audio_current_track())
+                info.id3 = id3 = audio_current_track();
+            playlist_display_index = playlist_get_display_index();
+            goto refresh_info;
+        }
+        if (is_curr_track_info)
+            pop_current_activity();
+        return r == M1X_INFO_USB;
+    }
+#endif
     for (i = 0; i < ARRAYLEN(id3_headers); i++)
     {
         char temp[8];
         info.info_id[i] = i;
+#ifdef M1X_ID3_ONELINE
+        if (!m1x_id3_label(id3_headers[i]))
+            continue;
+#endif
         if (id3_get_or_speak_info((i*2)+1, &info, temp, 8, false) != NULL)
             info.info_id[info.count++] = i;
     }
 
+#ifdef M1X_ID3_ONELINE
+    (void)id3_get_name_cb;
+    gui_synclist_init(&id3_lists, &m1x_id3_line_cb, &info, false, 1, NULL);
+    gui_synclist_set_nb_items(&id3_lists, info.count);
+#else
     gui_synclist_init(&id3_lists, &id3_get_name_cb, &info, true, 2, NULL);
     if(global_settings.talk_menu)
         gui_synclist_set_voice_callback(&id3_lists, id3_speak_item);
     gui_synclist_set_nb_items(&id3_lists, info.count*2);
-    gui_synclist_set_title(&id3_lists, str(LANG_TRACK_INFO), NOICON);
+#endif
+    gui_synclist_set_title(&id3_lists,
+#ifdef M1X_ID3_ONELINE
+                          "Song Info",
+#else
+                          str(LANG_TRACK_INFO),
+#endif
+                          NOICON);
     gui_synclist_draw(&id3_lists);
     gui_synclist_speak_item(&id3_lists);
     while (true) {
@@ -827,18 +1005,32 @@ refresh_info:
             if (key == ACTION_STD_OK)
             {
                 gui_synclist_scroll_stop(&id3_lists);
-                int header_id = id3_headers[info.info_id[id3_lists.selected_item/2]];
+#ifdef M1X_ID3_ONELINE
+                int row = id3_lists.selected_item * 2;
+#else
+                int row = id3_lists.selected_item & ~1;
+#endif
+                int header_id = id3_headers[info.info_id[row/2]];
                 char* title_and_text[2];
                 title_and_text[0] = str(header_id);
+#ifdef M1X_ID3_ONELINE
+                title_and_text[0] = (char *)m1x_id3_label(header_id);
+#endif
 
                 char buffer[MAX_PATH];
-                title_and_text[1] = (char*)id3_get_or_speak_info(id3_lists.selected_item+1,&info, buffer, sizeof(buffer), false);
+                title_and_text[1] = (char*)id3_get_or_speak_info(row+1,&info, buffer, sizeof(buffer), false);
 
                 if (view_text)
                     view_text(title_and_text[0], title_and_text[1]);
                 else
                     plugin_load(VIEWERS_DIR"/view_text.rock", title_and_text);
-                gui_synclist_set_title(&id3_lists, str(LANG_TRACK_INFO), NOICON);
+                gui_synclist_set_title(&id3_lists,
+#ifdef M1X_ID3_ONELINE
+                          "Song Info",
+#else
+                          str(LANG_TRACK_INFO),
+#endif
+                          NOICON);
                 gui_synclist_draw(&id3_lists);
                 continue;
             }

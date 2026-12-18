@@ -30,6 +30,13 @@
 #define CHART2(x,y) _logf("BC:%s%s,%d,%ld", (x), (y), __LINE__, current_tick)
 #define CHART(x) CHART2(x,"")
 
+#elif !defined(BOOTLOADER) && !defined(__PCTOOL__) && !defined(SIMULATOR)
+
+/* M1-XTP: remember each start-up stage's time for the boot log (m1x_bootlog.c) */
+void m1x_chart(const char *name);
+#define CHART2(x,y) m1x_chart(x)
+#define CHART(x) m1x_chart(x)
+
 #else /* !DO_BOOTCHART */
 
 #define CHART2(x,y)

@@ -24,6 +24,7 @@
 #include "system.h"
 #include "settings.h"
 #include "appevents.h"
+#include "button.h"
 #include "screens.h"
 #include "screen_access.h"
 #include "skin_parser.h"
@@ -136,6 +137,19 @@ static OFFSETTYPE(char*) infovp_label[NB_SCREENS];
 static OFFSETTYPE(char*) oldinfovp_label[NB_SCREENS];
 void sb_set_info_vp(enum screen_type screen, OFFSETTYPE(char*) label)
 {
+    /* M1-XTP: a skin that picks its list area with %VI (the Split themes: the
+     * list is narrower on the main menu) switches it while the menus render.
+     * The list only rereads its area when it is marked dirty, so mark it and
+     * ask for one redraw; otherwise it keeps the old width until the next
+     * theme change and leaves half-cleared rows behind. */
+    if (infovp_label[screen] != label && sbs_loaded[screen] &&
+        oldinfovp_label[screen] && label != VP_DEFAULT_LABEL)
+    {
+        infovp_label[screen] = label;
+        send_event(GUI_EVENT_THEME_CHANGED, NULL);
+        button_queue_post(BUTTON_REDRAW, 0);
+        return;
+    }
     infovp_label[screen] = label;
 }
 

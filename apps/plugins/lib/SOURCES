@@ -16,6 +16,9 @@ simple_viewer.c
 display_text.c
 printcell_helper.c
 stdio_compat.c
+#ifdef HAVE_LCD_COLOR
+m1x_game.c
+#endif
 
 #if (LCD_DEPTH < 4)
 grey_core.c

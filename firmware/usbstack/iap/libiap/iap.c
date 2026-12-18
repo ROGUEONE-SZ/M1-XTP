@@ -205,7 +205,7 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
         } break;
         case IAPGeneralCommandID_RequestIPodName: {
             // Note:  This should be pulled from .rockbox/playername.txt
-            char ipod_name[32] = "Rockbox";
+            char ipod_name[32] = "M1-XTP";
             int fd = open_utf8(ROCKBOX_DIR "/playername.txt", O_RDONLY);
             if (fd >= 0) {
                 read_line(fd, ipod_name, sizeof(ipod_name));

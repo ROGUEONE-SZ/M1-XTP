@@ -72,6 +72,9 @@
 #include "list.h"
 #include "option_select.h"
 #include "wps.h"
+#include "m1x_quick.h"
+#include "m1x_np.h"
+#include "m1x_coverwall.h"
 
 #if CONFIG_STORAGE_HAS(ATA)
 #include "ata.h" /* ata_disk_isssd() */
@@ -564,6 +567,11 @@ const char *get_id3_token(struct wps_token *token, struct mp3entry *id3,
                     snprintf(buf, buf_size, "%ld.%lu",
                             id3->frequency / 1000,
                             (id3->frequency % 1000) / 100);
+                return buf;
+            case SKIN_TOKEN_FILE_BITDEPTH: /* M1-XTP */
+                if (id3->bits_per_sample == 0)
+                    return NULL;
+                itoa_buf(buf, buf_size, id3->bits_per_sample);
                 return buf;
             case SKIN_TOKEN_FILE_VBR:
                 return (id3->vbr) ? "(avg)" : NULL;
@@ -1347,6 +1355,18 @@ const char *get_token_value(struct gui_wps *gwps,
             numeric_buf = buf;
             goto gtv_ret_numeric_tag_info;
         }
+        case SKIN_TOKEN_LIST_ITEM_OPENS:  /* M1-XTP: chevron only where something opens */
+        {
+            struct listitem *li = (struct listitem *)SKINOFFSETTOPTR(get_skin_buffer(data), token->value.data);
+            if (!li) return NULL;
+            return skinlist_get_item_opens(li->offset, li->wrap) ? "o" : NULL;
+        }
+        case SKIN_TOKEN_LIST_ITEM_TICKED: /* M1-XTP: tick on the current choice */
+        {
+            struct listitem *li = (struct listitem *)SKINOFFSETTOPTR(get_skin_buffer(data), token->value.data);
+            if (!li) return NULL;
+            return skinlist_get_item_ticked(li->offset, li->wrap) ? "k" : NULL;
+        }
         case SKIN_TOKEN_LIST_NEEDS_SCROLLBAR:
             return skinlist_needs_scrollbar(gwps->display->screen_type) ? "s" : "";
         case SKIN_TOKEN_PLAYLIST_NAME:
@@ -1496,6 +1516,10 @@ const char *get_token_value(struct gui_wps *gwps,
 #if CONFIG_CHARGING
         case SKIN_TOKEN_BATTERY_CHARGER_CONNECTED:
         {
+#if defined(SIMULATOR) && !defined(__PCTOOL__)
+            if (getenv("M1X_CHARGESHOT"))   /* M1-XTP screenshots: plugged in */
+                return "p";
+#endif
             if(charger_input_state==CHARGER)
                 return "p";
             else
@@ -1553,6 +1577,47 @@ const char *get_token_value(struct gui_wps *gwps,
             numeric_buf = buf;
             goto gtv_ret_numeric_tag_info;
 
+        case SKIN_TOKEN_M1X_COVERWALL:
+            return m1x_coverwall_available() ? "w" : NULL;
+
+        case SKIN_TOKEN_M1X_SPIN:
+        {
+            /* M1-XTP: a new frame every quarter second while playing; paused or
+             * stopped, the same frame stays (the record or reels stop where they are) */
+            static long played_tick;
+            int st = audio_status();
+            if ((st & AUDIO_STATUS_PLAY) && !(st & AUDIO_STATUS_PAUSE))
+                played_tick = current_tick;
+            int n = limit > 1 ? limit : 4;
+            numeric_ret = (played_tick / (HZ/4)) % n + 1;
+            itoa_buf(buf, buf_size, numeric_ret);
+            numeric_buf = buf;
+            goto gtv_ret_numeric_tag_info;
+        }
+
+        case SKIN_TOKEN_M1X_MODE:
+#ifndef __PCTOOL__
+            numeric_ret = m1x_np_mode + 1;
+#else
+            numeric_ret = 1;
+#endif
+            itoa_buf(buf, buf_size, numeric_ret);
+            numeric_buf = buf;
+            goto gtv_ret_numeric_tag_info;
+
+        case SKIN_TOKEN_M1X_LYRIC:
+#ifndef __PCTOOL__
+            return m1x_lyric_line(token->value.i);
+#else
+            return NULL;
+#endif
+        case SKIN_TOKEN_M1X_LYRIC_NOW:
+#ifndef __PCTOOL__
+            return m1x_lyric_is_now(token->value.i) ? "now" : NULL;
+#else
+            return NULL;
+#endif
+
         case SKIN_TOKEN_RTC_PRESENT:
 #if CONFIG_RTC
             return "c";
@@ -1567,7 +1632,12 @@ const char *get_token_value(struct gui_wps *gwps,
             peak_meter_current_vals(&left, &right);
             val = token->type == SKIN_TOKEN_PEAKMETER_LEFT ?
                     left : right;
-            val = peak_meter_scale_value(val, limit==1 ? MAX_PEAK : limit);
+            /* M1-XTP: picking an option or an image frame (limit = how many):
+             * 1 resting .. limit on a peak, against the song's own level */
+            if (limit > 1)
+                val = m1x_droid_level(val, limit) + 1;
+            else
+                val = peak_meter_scale_value(val, MAX_PEAK);
             numeric_ret = val;
             itoa_buf(buf, buf_size, numeric_ret);
             data->peak_meter_enabled = true;

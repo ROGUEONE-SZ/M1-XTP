@@ -119,6 +119,12 @@ struct font {
 void font_init(void) INIT_ATTR;
 bool font_filename_matches_loaded_id(int font_id, const char *filename);
 int font_load(const char *path);
+/* M1-XTP: per-font load times (ms): open+header, setup, .gc open, glyph preload */
+#define M1X_FONT_TIMES 8
+struct m1x_font_time { char name[28]; long ms[4]; };
+extern struct m1x_font_time m1x_font_ms[M1X_FONT_TIMES];
+extern int m1x_font_count;
+
 int font_load_ex(const char *path, size_t buffer_size, int glyphs);
 void font_unload(int font_id);
 void font_unload_all(void);

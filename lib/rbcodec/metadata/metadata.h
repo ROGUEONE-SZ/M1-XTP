@@ -260,6 +260,7 @@ struct mp3entry {
     unsigned int codectype;
     unsigned int bitrate;
     unsigned long frequency;
+    unsigned char bits_per_sample; /* M1-XTP: 0 = unknown */
     unsigned long id3v2len;
     unsigned long id3v1len;
     unsigned long first_frame_offset; /* Byte offset to first real MP3 frame.

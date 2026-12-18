@@ -149,6 +149,7 @@ enum skin_token_type {
     SKIN_TOKEN_FILE_CODEC,
     SKIN_TOKEN_FILE_FREQUENCY,
     SKIN_TOKEN_FILE_FREQUENCY_KHZ,
+    SKIN_TOKEN_FILE_BITDEPTH, /* M1-XTP */
     SKIN_TOKEN_FILE_NAME,
     SKIN_TOKEN_FILE_NAME_WITH_EXTENSION,
     SKIN_TOKEN_FILE_PATH,
@@ -230,6 +231,8 @@ enum skin_token_type {
     SKIN_TOKEN_LIST_ITEM_COLUMN,
     SKIN_TOKEN_LIST_ITEM_NUMBER,
     SKIN_TOKEN_LIST_ITEM_ICON,
+    SKIN_TOKEN_LIST_ITEM_OPENS,      /* M1-XTP: "o" if the row opens a menu or screen */
+    SKIN_TOKEN_LIST_ITEM_TICKED,     /* M1-XTP: "k" if the row is the current choice */
     SKIN_TOKEN_LIST_NEEDS_SCROLLBAR,
     SKIN_TOKEN_LIST_SCROLLBAR,
 
@@ -262,6 +265,11 @@ enum skin_token_type {
 
     /* Setting option */
     SKIN_TOKEN_SETTING,
+    SKIN_TOKEN_M1X_SPIN,     /* M1-XTP: %rz, frame of something turning while playing */
+    SKIN_TOKEN_M1X_MODE,     /* M1-XTP: %rm, Now Playing mode: 1 none, 2 scrub, 3 rating, 4 lyrics */
+    SKIN_TOKEN_M1X_LYRIC,    /* M1-XTP: %ry(n), the n-th lyric line on screen */
+    SKIN_TOKEN_M1X_LYRIC_NOW, /* M1-XTP: %rk(n), that line is being sung now */
+    SKIN_TOKEN_M1X_COVERWALL, /* M1-XTP: %rw, cross-fading album covers; true if there are any */
     SKIN_TOKEN_SETTINGBAR,
     SKIN_TOKEN_CURRENT_SCREEN,
     SKIN_TOKEN_LANG_IS_RTL,

@@ -62,6 +62,7 @@
 #include "plugin.h"
 #include "misc.h"
 #include "dircache.h"
+#include "crash_log.h"
 #ifdef HAVE_TAGCACHE
 #include "tagcache.h"
 #include "tagtree.h"
@@ -75,6 +76,12 @@
 #include "skin_engine/skin_engine.h"
 #include "statusbar-skinned.h"
 #include "bootchart.h"
+#include "m1x_bootanim.h"
+#include "list.h"
+#include "m1x_daynight.h"
+#include "m1x_busy.h"
+#include "m1x_bootlog.h"
+#include "m1x_quick.h"
 #include "logdiskf.h"
 #include "bootdata.h"
 #if defined(HAVE_DEVICEDATA)
@@ -243,6 +250,9 @@ int main(void)
     validate_start_directory_init();
     /* no calls INIT_ATTR functions after this point anymore!
      * see definition of INIT_ATTR in config.h */
+    m1x_bootlog_start();
+    m1x_theme_reserve_init();
+    m1x_quick_init();
     CHART(">root_menu");
     root_menu();
 }
@@ -251,42 +261,14 @@ int main(void)
 int show_logo_boot( void ) INIT_ATTR;
 int show_logo_boot( void )
 {
-    unsigned char version[32];
-    int font_h, ver_w;
-    snprintf(version, sizeof(version), "Ver. %s", rbversion);
-    ver_w = font_getstringsize(version, NULL, &font_h, FONT_SYSFIXED);
+    /* M1-XTP: no Rockbox logo or version text. The screen stays black until
+     * the startup animation (m1x_bootanim.c) can read the theme's frames. */
+    lcd_set_background(LCD_BLACK);
     lcd_clear_display();
-    lcd_setfont(FONT_SYSFIXED);
-#if defined(SANSA_CLIP) || defined(SANSA_CLIPV2) || defined(SANSA_CLIPPLUS)
-    /* display the logo in the blue area of the screen (bottom 48 pixels) */
-    if (ver_w > LCD_WIDTH)
-        lcd_putsxy(0, 0, rbversion);
-    else
-        lcd_putsxy((LCD_WIDTH/2) - (ver_w/2), 0, version);
-    lcd_bmp(&bm_rockboxlogo, (LCD_WIDTH - BMPWIDTH_rockboxlogo) / 2, 16);
-#else
-    lcd_bmp(&bm_rockboxlogo, (LCD_WIDTH - BMPWIDTH_rockboxlogo) / 2, 10);
-    if (ver_w > LCD_WIDTH)
-        lcd_putsxy(0, LCD_HEIGHT-font_h, rbversion);
-    else
-        lcd_putsxy((LCD_WIDTH/2) - (ver_w/2), LCD_HEIGHT-font_h, version);
-#endif
-    lcd_setfont(FONT_UI);
     lcd_update();
 #ifdef HAVE_REMOTE_LCD
     lcd_remote_clear_display();
-    lcd_remote_bmp(&bm_remote_rockboxlogo, 0, 10);
-    lcd_remote_setfont(FONT_SYSFIXED);
-    if (ver_w > LCD_REMOTE_WIDTH)
-        lcd_remote_putsxy(0, LCD_REMOTE_HEIGHT-font_h, rbversion);
-    else
-        lcd_remote_putsxy((LCD_REMOTE_WIDTH/2) - (ver_w/2),
-                      LCD_REMOTE_HEIGHT-font_h, version);
-    lcd_remote_setfont(FONT_UI);
     lcd_remote_update();
-#endif
-#ifdef SIMULATOR
-    sleep(HZ); /* sim is too fast to see logo */
 #endif
     return 0;
 }
@@ -456,7 +438,10 @@ static void init(void)
     dsp_init();
     settings_reset();
     settings_load();
+    crash_log_boot();
     settings_apply(true);
+    m1x_bootanim_start(); /* M1-XTP */
+    m1x_bootanim_progress(20);
     init_battery_tables();
 #ifdef HAVE_DIRCACHE
     init_dircache(true);
@@ -465,13 +450,23 @@ static void init(void)
 #ifdef HAVE_TAGCACHE
     init_tagcache();
 #endif
+    m1x_bootanim_progress(50);
     tree_mem_init();
     filetype_init();
     playlist_init();
     shortcuts_init();
     audio_init();
+    m1x_bootanim_progress(58);
     talk_announce_voice_invalid(); /* notify user w/ voice prompt if voice file invalid */
-    settings_apply_skins();
+    m1x_skins_load();     /* M1-XTP: while the startup animation plays */
+    m1x_bootanim_progress(95);
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+    m1x_letter_font_preload();
+#endif
+    m1x_bootanim_wait(); /* M1-XTP */
+    m1x_skins_show();
+    m1x_chirp();         /* M1-XTP: hello (if Droid Chirp is on) */
+    { void m1x_m1_tour(void); m1x_m1_tour(); }
 
 /* do USB last so prompt (if enabled) can work correctly if USB was inserted with device off,
  * also doesn't hurt that it will display the nice pretty backdrop this way too. */
@@ -667,7 +662,7 @@ static void init(void)
 #elif !defined(DEBUG) && !CONFIG_STORAGE_HAS(RAMDISK)
             lcd_puts(0, line++, "Rebooting in 5s");
 #endif
-            lcd_puts(0, line++, rbversion);
+            lcd_puts(0, line++, M1X_VERSION); /* M1-XTP */
 
 #ifdef STORAGE_GET_INFO
             struct storage_info sinfo;
@@ -722,6 +717,9 @@ static void init(void)
     CHART(">settings_load");
     settings_load();
     CHART("<settings_load");
+    m1x_reload_from_mac(true);  /* M1-XTP: config.cfg already has the Mac's settings */
+    m1x_daynight_check(true);   /* M1-XTP: the night theme, before the theme loads */
+    crash_log_boot();
 
 #if defined(BUTTON_REC) || \
     (CONFIG_KEYPAD == GIGABEAT_PAD) || \
@@ -757,16 +755,22 @@ static void init(void)
     CHART(">settings_apply(true)");
     settings_apply(true);
     CHART("<settings_apply(true)");
+    m1x_bootanim_start(); /* M1-XTP: frames play while start-up continues */
+    /* M1-XTP: start-up progress for the M1-XTP stripe, weighted by what each
+     * step takes on the iPod (boot log: tagcache ~0.3 s, skins ~0.7 s) */
+    m1x_bootanim_progress(20);   /* the disk and the settings */
 #ifdef HAVE_DIRCACHE
     CHART(">init_dircache(false)");
     init_dircache(false);
     CHART("<init_dircache(false)");
 #endif
+    m1x_bootanim_progress(25);
 #ifdef HAVE_TAGCACHE
     CHART(">init_tagcache");
     init_tagcache();
     CHART("<init_tagcache");
 #endif
+    m1x_bootanim_progress(50);   /* the music database */
 
 #ifdef HAVE_EEPROM_SETTINGS
     if (firmware_settings.initialized)
@@ -787,6 +791,10 @@ static void init(void)
     CHART(">audio_init");
     audio_init();
     CHART("<audio_init");
+    m1x_bootanim_progress(58);
+#ifdef SIMULATOR
+    { void m1x_sim_tight_memory(void); m1x_sim_tight_memory(); }
+#endif
     talk_announce_voice_invalid(); /* notify user w/ voice prompt if voice file invalid */
 
 #ifdef HAVE_WIFI
@@ -813,9 +821,22 @@ static void init(void)
     check_bootfile(false); /* remember write time and filesize */
     CHART(">check_bootfile(false)");
 #endif
-    CHART("<settings_apply_skins");
-    settings_apply_skins();
-    CHART(">settings_apply_skins");
+    /* M1-XTP: the skins load while the startup animation plays (they took
+     * 2.7 s after it before), and are shown once it has ended */
+    CHART(">skins_load");
+    m1x_skins_load();
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+    m1x_letter_font_preload();   /* the quick-scroll letter, before any music */
+#endif
+    CHART("<skins_load");
+    m1x_bootanim_progress(95);   /* the theme and the Album Flow covers */
+    CHART(">bootanim_wait");
+    m1x_bootanim_wait(); /* M1-XTP */
+    CHART("<bootanim_wait");
+    CHART(">skins_show");
+    m1x_skins_show();
+    m1x_chirp();         /* M1-XTP: hello (if Droid Chirp is on) */
+    CHART("<skins_show");
 }
 
 #ifdef CPU_PP

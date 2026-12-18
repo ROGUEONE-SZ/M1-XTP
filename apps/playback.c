@@ -976,6 +976,9 @@ bufpanic:
     panicf("%s(): EOM (%zu > %zu)", __func__, allocsize, filebuflen);
 }
 
+/* M1-XTP: counts of events that interrupt the music, for the event log */
+struct m1x_audio_events m1x_audio_events;
+
 /* Buffer must not move. */
 static int shrink_callback(int handle, unsigned hints, void* start, size_t old_size)
 {
@@ -1009,6 +1012,11 @@ static int shrink_callback(int handle, unsigned hints, void* start, size_t old_s
     }
 
 
+    m1x_audio_events.shrinks++;   /* M1-XTP: the music buffer gave memory away */
+    m1x_audio_events.shrunk_bytes += wanted_size;
+#ifdef SIMULATOR
+    printf("m1x: music buffer squeezed by %lu bytes (playback restarts)\n", (unsigned long)wanted_size); fflush(stdout);
+#endif
     /* TODO: Do it without stopping playback, if possible */
     struct mp3entry *id3 = audio_current_track();
     unsigned long elapsed = id3->elapsed;
@@ -3190,6 +3198,7 @@ static void audio_start_playback(const struct audio_resume_info *resume_info,
 static void audio_stop_playback(void)
 {
     logf("%s()", __func__);
+    m1x_audio_events.stops++;   /* M1-XTP */
 
     if (play_status == PLAY_STOPPED)
         return;
@@ -3716,6 +3725,7 @@ void audio_playback_handler(struct queue_event *ev)
 
         /** Miscellaneous messages **/
         case Q_AUDIO_REMAKE_AUDIO_BUFFER:
+            m1x_audio_events.remakes++;   /* M1-XTP */
             /* buffer needs to be reinitialized */
             LOGFQUEUE("playback < Q_AUDIO_REMAKE_AUDIO_BUFFER");
             audio_start_playback(NULL, AUDIO_START_RESTART | AUDIO_START_NEWBUF);
@@ -4030,6 +4040,13 @@ void audio_stop(void)
 }
 
 /* Pause playback if playing */
+/* M1-XTP: pause from the playback thread itself (an event handler) */
+void m1x_audio_pause_async(void)
+{
+    LOGFQUEUE("audio > audio Q_AUDIO_PAUSE");
+    audio_queue_post(Q_AUDIO_PAUSE, true);
+}
+
 void audio_pause(void)
 {
     LOGFQUEUE("audio >| audio Q_AUDIO_PAUSE");
@@ -4049,6 +4066,9 @@ void audio_hard_stop(void)
 #endif
     /* Stop PCM */
     pcm_play_stop();
+    /* the next play lays out a new buffer instead of running on the freed
+       one: a ROLO that fails returns to the player */
+    buffer_state = AUDIOBUF_STATE_TRASHED;
     audiobuf_handle = core_free(audiobuf_handle);
 }
 
@@ -4185,6 +4205,36 @@ int playback_current_aa_hid(int slot)
 
 /* Find an album art slot that doesn't match the dimensions of another that
    is already claimed - increment the use count if it is */
+/* M1-XTP: set when a cover slot gets a size no buffered cover has */
+static bool m1x_aa_dims_changed;
+bool playback_m1x_take_aa_dims_changed(void)
+{
+    bool changed = m1x_aa_dims_changed;
+    m1x_aa_dims_changed = false;
+    return changed;
+}
+
+/* M1-XTP: keep the cover slots in use while a theme is swapped. Otherwise they
+ * are briefly unclaimed and a track buffered in that moment gets no cover. */
+void playback_m1x_hold_aa_slots(bool hold)
+{
+    static bool held[MAX_MULTIPLE_AA];
+    FOREACH_ALBUMART(i)
+    {
+        if (hold && !held[i] && albumart_slots[i].used > 0)
+        {
+            albumart_slots[i].used++;
+            held[i] = true;
+        }
+        else if (!hold && held[i])
+        {
+            if (albumart_slots[i].used > 0)
+                albumart_slots[i].used--;
+            held[i] = false;
+        }
+    }
+}
+
 int playback_claim_aa_slot(struct dim *dim)
 {
     /* First try to find a slot already having the size to reuse it since we
@@ -4208,6 +4258,7 @@ int playback_claim_aa_slot(struct dim *dim)
         {
             albumart_slots[i].used++;
             albumart_slots[i].dim = *dim;
+            m1x_aa_dims_changed = true;   /* buffered covers lack this size */
             return i;
         }
     }

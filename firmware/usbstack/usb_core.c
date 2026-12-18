@@ -141,10 +141,10 @@ static const struct usb_qualifier_descriptor __attribute__((aligned(2)))
 };
 
 static const struct usb_string_descriptor usb_string_iManufacturer =
-USB_STRING_INITIALIZER(u"Rockbox.org");
+USB_STRING_INITIALIZER(u"M1-XTP");
 
 static const struct usb_string_descriptor usb_string_iProduct =
-USB_STRING_INITIALIZER(u"Rockbox media player");
+USB_STRING_INITIALIZER(u"M1-XTP");
 
 static struct usb_string_descriptor usb_string_iSerial =
 USB_STRING_INITIALIZER(u"00000000000000000000000000000000000000000");
@@ -475,6 +475,12 @@ void usb_core_init(void)
 
 void usb_core_exit(void)
 {
+    /* M1-XTP: the cable is out, so a bus reset still pending (its notify
+     * comes after the unplug, and the USB thread drops it then) must not
+     * keep the storage handover: without this the disk was never handed
+     * back, SYS_USB_DISCONNECTED never sent, and the iPod stayed on the
+     * USB screen unplugged until it was restarted. */
+    bus_reset_pending = false;
     usb_core_do_set_config(0);
     if(initialized) {
         usb_drv_exit();

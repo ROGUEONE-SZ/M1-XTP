@@ -547,6 +547,21 @@ void usb_drv_init(void)
     }
 }
 
+/* M1-XTP: leave the bus and come back without resetting the controller: with
+ * RUN clear the D+ pull-up is off, so the computer sees the device go and
+ * return and starts over (bus reset, enumeration); the iPod's own cable
+ * detection doesn't change, so it doesn't think it was unplugged. */
+void usb_drv_m1x_soft_reconnect(void)
+{
+    int oldlevel = disable_irq_save();
+    REG_USBCMD &= ~USBCMD_RUN;
+    restore_irq(oldlevel);
+    sleep(HZ*3/10);
+    oldlevel = disable_irq_save();
+    REG_USBCMD |= USBCMD_RUN;
+    restore_irq(oldlevel);
+}
+
 void usb_drv_exit(void)
 {
     usb_drv_stop();

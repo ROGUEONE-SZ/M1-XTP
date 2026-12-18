@@ -181,7 +181,7 @@ int plugin_open(const char *plugin, const char *parameter);
  * when this happens please take the opportunity to sort in
  * any new functions "waiting" at the end of the list.
  */
-#define PLUGIN_API_VERSION 287
+#define PLUGIN_API_VERSION 295 /* M1-XTP droid; game cards; busy droid;  M1-XTP: bits_per_sample; delete on the iPod; list opens/ticked; borrow reserve; playlist add */
 
 /* 239 Marks the removal of ARCHOS HWCODEC and CHARCELL */
 
@@ -1067,6 +1067,26 @@ struct plugin_api {
 #ifdef HAVE_HW_VIDEO_DISPLAY
     const struct hw_video_display_api *hw_video_display;
 #endif
+    /* M1-XTP: Delete Album in Album Flow */
+    bool (*m1x_delete_allowed)(void);
+    bool (*m1x_confirm_delete)(const char *what, const char *name, int songs);
+    int (*m1x_delete_song_file)(const char *path);
+#ifdef HAVE_TAGCACHE
+    long (*tagcache_m1x_commitid)(void);
+#endif
+    void *(*m1x_borrow_reserve)(size_t *size);
+    void (*m1x_return_reserve)(void);
+    /* M1-XTP: Play Next (0), Add to Queue (1), Shuffle (2) from Album Flow */
+    void (*m1x_playlist_add)(const char *path, int attr, void (*playlist_insert_cb), int how);
+    void (*m1x_busy_now)(const char *line1, const char *line2, int done, int total);
+    /* M1-XTP: the question cards for the games (m1x_busy.h) */
+    int (*m1x_card)(const char *title, const char *detail, const char *action,
+                     const char *cancel, bool destructive, bool action_first,
+                     int timeout, int tmo_result);
+    int (*m1x_card_list)(const char *title, const char *detail,
+                          const char * const *labels, int count, int sel, int dot_idx);
+    /* M1-XTP: the M1-XTP droid for the games (m1x_m1.h) */
+    void (*m1x_m1_draw_simple)(int cx, int y, int width, int pose, int look);
 };
 
 /* plugin header */

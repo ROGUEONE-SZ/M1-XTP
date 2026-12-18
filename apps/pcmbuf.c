@@ -793,6 +793,9 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
 }
 
 
+/* M1-XTP: times the PCM buffer ran dry while playing (see m1x_quick.c) */
+unsigned long m1x_pcm_underruns;
+
 /** Playback */
 
 /* PCM driver callback */
@@ -825,6 +828,8 @@ static void pcmbuf_pcm_callback(const void **start, size_t *size)
     }
 
     /*- Process the new one -*/
+    if (index == chunk_widx && !fade_out_complete && desc)
+        m1x_pcm_underruns++;   /* M1-XTP: ran dry (a skip you can hear) */
     if (index != chunk_widx && !fade_out_complete)
     {
         current_desc = desc = index_chunkdesc(index);

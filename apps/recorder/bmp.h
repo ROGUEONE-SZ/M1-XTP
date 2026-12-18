@@ -207,6 +207,8 @@ int read_bmp_file(const char* filename,
                   int format,
                   const struct custom_format *cformat);
 
+/* M1-XTP: decode the open file fd from buf (its whole content) instead; NULL: stop */
+void bmp_read_from_memory(int fd, const void *buf, long len);
 int read_bmp_fd(int fd,
                 struct bitmap *bm,
                 int maxsize,

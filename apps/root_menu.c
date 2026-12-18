@@ -25,6 +25,9 @@
 #include "appevents.h"
 #include "menu.h"
 #include "root_menu.h"
+#include "m1x_clock.h"
+#include "m1x_daynight.h"
+#include "m1x_quick.h"
 #include "lang.h"
 #include "settings.h"
 #include "screens.h"
@@ -335,12 +338,27 @@ static int recscrn(void* param)
     return GO_TO_ROOT;
 }
 #endif
+/* M1-XTP: Play/Pause while stopped, with "Go to Now Playing on resume" off */
+void m1x_resume_in_place(void)
+{
+    if (global_status.resume_index != -1 && playlist_resume() != -1)
+        playlist_resume_track(global_status.resume_index,
+                              global_status.resume_crc32,
+                              global_status.resume_elapsed,
+                              global_status.resume_offset);
+    else
+        splash(HZ*2, ID2P(LANG_NOTHING_TO_RESUME));
+}
+
 static int wpsscrn(void* param)
 {
     int ret_val = GO_TO_PREVIOUS;
     int audstatus = audio_status();
     (void)param;
     push_current_activity(ACTIVITY_WPS);
+#if CONFIG_KEYPAD == IPOD_4G_PAD
+    m1x_nav_arrived();   /* M1-XTP: the way to Now Playing ends here */
+#endif
 
 #ifdef HAVE_PITCHCONTROL
     if (!audstatus)
@@ -476,6 +494,80 @@ extern struct menu_item_ex
         playlist_options,
         info_menu,
         system_menu;
+/* ---- M1-XTP main menu helpers ------------------------------------------ */
+
+/* "Shuffle Songs": every song in the music library, shuffled. A library
+ * bigger than the playlist is sampled evenly rather than cut off. */
+static int m1x_shuffle_songs(void *param)
+{
+    (void)param;
+    struct tagcache_search tcs;
+    struct playlist_insert_context context;
+    char buf[MAX_PATH];
+    int total = 0, seen = 0, added = 0, slots;
+
+    if (!tagcache_is_usable())
+    {
+        splash(HZ*2, "Music library is still being set up");
+        return GO_TO_ROOT;
+    }
+    if (!warn_on_pl_erase())
+        return GO_TO_ROOT;
+
+    cpu_boost(true);
+    if (tagcache_search(&tcs, tag_filename))
+    {
+        while (tagcache_get_next(&tcs, buf, sizeof buf))
+            total++;
+        tagcache_search_finish(&tcs);
+    }
+    if (total == 0 || playlist_create(NULL, NULL) < 0
+        || !tagcache_search(&tcs, tag_filename))
+    {
+        cpu_boost(false);
+        splash(HZ*2, "No music on this M1-XTP yet");
+        return GO_TO_ROOT;
+    }
+    if (playlist_insert_context_create(NULL, &context, PLAYLIST_INSERT_LAST,
+                                       false, false) < 0)
+    {
+        playlist_insert_context_release(&context);
+        tagcache_search_finish(&tcs);
+        cpu_boost(false);
+        return GO_TO_ROOT;
+    }
+    slots = playlist_get_current()->max_playlist_size;
+    while (added < slots && tagcache_get_next(&tcs, buf, sizeof buf))
+    {
+        /* keep each song with probability (slots left) / (songs left) */
+        int left = total - seen++;
+        if (left > slots - added && (rand() % left) >= slots - added)
+            continue;
+        if (playlist_insert_context_add(&context, buf) < 0)
+            break;
+        if ((++added & 63) == 0)
+            yield();
+    }
+    playlist_insert_context_release(&context);
+    tagcache_search_finish(&tcs);
+    cpu_boost(false);
+
+    if (added == 0)
+        return GO_TO_ROOT;
+    playlist_shuffle(current_tick, -1);
+    playlist_start(0, 0, 0);
+    return GO_TO_WPS;
+}
+
+/* Extras: run one plugin (Clock, Stopwatch) */
+static int m1x_run_plugin(void *param)
+{
+    plugin_load((const char *)param, NULL);
+    return 0;
+}
+
+/* ----------------------------------------------------------------------- */
+
 static const struct root_items items[] = {
     [GO_TO_FILEBROWSER] =   { browser, (void*)GO_TO_FILEBROWSER, &file_menu},
 #ifdef HAVE_TAGCACHE
@@ -500,6 +592,7 @@ static const struct root_items items[] = {
     [GO_TO_PLAYLIST_VIEWER] = { playlist_view, NULL, &playlist_options },
     [GO_TO_SYSTEM_SCREEN] = { miscscrn, &info_menu, &system_menu },
     [GO_TO_SHORTCUTMENU] = { do_shortcut_menu, NULL, NULL },
+    [GO_TO_M1X_SHUFFLE] = { m1x_shuffle_songs, NULL, NULL },
 
 };
 #define NUM_ITEMS (int)(sizeof(items)/sizeof(*items))
@@ -514,7 +607,7 @@ MENUITEM_RETURNVALUE(shortcut_menu, ID2P(LANG_SHORTCUTS), GO_TO_SHORTCUTMENU,
 MENUITEM_RETURNVALUE(file_browser, ID2P(LANG_DIR_BROWSER), GO_TO_FILEBROWSER,
                         NULL, Icon_file_view_menu);
 #ifdef HAVE_TAGCACHE
-MENUITEM_RETURNVALUE(db_browser, ID2P(LANG_TAGCACHE), GO_TO_DBBROWSER,
+MENUITEM_RETURNVALUE(db_browser, "Music", GO_TO_DBBROWSER, /* M1-XTP */
                         NULL, Icon_Audio);
 #endif
 MENUITEM_RETURNVALUE(rocks_browser, ID2P(LANG_PLUGINS), GO_TO_BROWSEPLUGINS,
@@ -524,12 +617,10 @@ static char *get_wps_item_name(int selected_item, void * data,
                                char *buffer, size_t buffer_len)
 {
     (void)selected_item; (void)data; (void)buffer; (void)buffer_len;
-    if (audio_status())
-        return ID2P(LANG_NOW_PLAYING);
-    return ID2P(LANG_RESUME_PLAYBACK);
+    return ID2P(LANG_NOW_PLAYING); /* M1-XTP: like the iPod, always "Now Playing" */
 }
 MENUITEM_RETURNVALUE_DYNTEXT(wps_item, GO_TO_WPS, NULL, get_wps_item_name,
-                                NULL, NULL, Icon_Playback_menu);
+                                NULL, item_callback, Icon_Playback_menu);
 #ifdef HAVE_RECORDING
 MENUITEM_RETURNVALUE(rec, ID2P(LANG_RECORDING), GO_TO_RECSCREEN,
                         NULL, Icon_Recording);
@@ -540,6 +631,7 @@ MENUITEM_RETURNVALUE(fm, ID2P(LANG_FM_RADIO), GO_TO_FM,
 #endif
 MENUITEM_RETURNVALUE(menu_, ID2P(LANG_SETTINGS), GO_TO_MAINMENU,
                         NULL, Icon_Submenu_Entered);
+extern const struct menu_item_ex rockbox_settings_menu_; /* M1-XTP: stock menu, opt-in */
 MENUITEM_RETURNVALUE(bookmarks, ID2P(LANG_BOOKMARK_MENU_RECENT_BOOKMARKS),
                         GO_TO_RECENTBMARKS,  item_callback,
                         Icon_Bookmark);
@@ -561,14 +653,65 @@ MENUITEM_FUNCTION(reboot_item, 0, "Reboot",
                   zvm_reboot, NULL, Icon_System_menu);
 #endif
 
+/* M1-XTP main menu items */
+/* acts right away (no chevron), like the iPod's Shuffle Songs */
+static const struct menu_callback_with_desc shuffle_item_ = {NULL, "Shuffle Songs", Icon_Audio};
+static const struct menu_item_ex shuffle_item =
+    { MT_RETURN_VALUE|MENU_HAS_DESC|MENU_M1X_ACTS, { .value = GO_TO_M1X_SHUFFLE},
+      {.callback_and_desc = &shuffle_item_}};
+/* M1-XTP: the droid clock (m1x_clock.c) instead of the stock Clock plugin */
+MENUITEM_FUNCTION(extras_clock, 0, "Clock", m1x_clock_menu, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(extras_sleep, 0, "Sleep Timer", m1x_sleep_screen, NULL, Icon_NOICON);
+/* Extras > Games: M1-XTP's own games only (every other game plugin stays out
+ * of the menus); each loads when opened. The Mac app switches the item with
+ * m1x_games. */
+static int games_callback(int action, const struct menu_item_ex *this_item,
+                          struct gui_synclist *this_list)
+{
+    (void)this_item; (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM && !global_settings.m1x_games)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+MENUITEM_FUNCTION_W_PARAM(game_snake, 0, "Snake", m1x_run_plugin,
+                          PLUGIN_GAMES_DIR "/m1x_snake.rock", NULL, Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(game_pong, 0, "Pong", m1x_run_plugin,
+                          PLUGIN_GAMES_DIR "/m1x_pong.rock", NULL, Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(game_ttt, 0, "Tic-Tac-Toe", m1x_run_plugin,
+                          PLUGIN_GAMES_DIR "/m1x_ttt.rock", NULL, Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(game_tune, 0, "Name That Tune", m1x_run_plugin,
+                          PLUGIN_GAMES_DIR "/m1x_tune.rock", NULL, Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(game_brick, 0, "Brick", m1x_run_plugin,
+                          PLUGIN_GAMES_DIR "/m1x_brick.rock", NULL, Icon_NOICON);
+MAKE_MENU(games_menu, "Games", games_callback, Icon_NOICON,
+          &game_snake, &game_pong, &game_ttt, &game_tune, &game_brick);
+#if !defined(SIMULATOR) && (CONFIG_BATTERY_MEASURE != 0)
+/* M1-XTP: Rockbox's battery logger (battery_bench), for measuring how long a
+ * battery plays: logs level and voltage every minute to /battery_bench.txt
+ * until the battery runs out; M1-XTP Sync reads the log. It runs in the
+ * background, so opening Album Flow or a game ends the log. */
+MENUITEM_FUNCTION_W_PARAM(extras_battery, 0, "Battery Test", m1x_run_plugin,
+                          PLUGIN_APPS_DIR "/battery_bench.rock", NULL, Icon_NOICON);
+#define M1X_BATTERY_ITEM , &extras_battery
+#else
+#define M1X_BATTERY_ITEM
+#endif
+/* M1-XTP: no photos or videos; Screen Lock is left to the Hold switch */
+MAKE_MENU(extras_menu, "Extras", NULL, Icon_NOICON,
+          &extras_clock, &extras_sleep, &games_menu M1X_BATTERY_ITEM);
+
 struct menu_item_ex root_menu_;
 static struct menu_callback_with_desc root_menu_desc = {
-        item_callback, ID2P(LANG_ROCKBOX_TITLE), Icon_Rockbox };
+        item_callback, "M1-XTP", Icon_Rockbox }; /* M1-XTP */
 
 static struct menu_table menu_table[] = {
-    /* Order here represents the default ordering */
+    /* M1-XTP items first; the default order is M1X_DEFAULT_ORDER below */
+    { "music", &db_browser },
+    { "extras", &extras_menu },
+    { "shuffle_songs", &shuffle_item },
+    { "rockbox_settings", &rockbox_settings_menu_ },
     { "bookmarks", &bookmarks },
-    { "files", &file_browser },
+    /* M1-XTP: no "files" item; the file browser is gone */
 #ifdef HAVE_TAGCACHE
     { "database", &db_browser },
 #endif
@@ -662,10 +805,22 @@ char* root_menu_write_to_cfg(void* setting, char*buf, int buf_len)
     return buf;
 }
 
+/* M1-XTP: the main menu out of the box. The Mac app may write its own
+ * "root menu order" into config.cfg to switch items on or off. */
+#define M1X_DEFAULT_ORDER "music, extras, settings, shuffle_songs, wps"
+
 void root_menu_set_default(void* setting, void* defaultval)
 {
-    unsigned i;
     (void)defaultval;
+    char order[] = M1X_DEFAULT_ORDER;
+    root_menu_load_from_cfg(setting, order);
+    *(bool*)setting = false;
+}
+
+/* Stock Rockbox default (every item), kept for reference */
+static void __attribute__((unused)) root_menu_set_stock_default(void* setting)
+{
+    unsigned i;
 
     root_menu_.flags = MENU_HAS_DESC | MT_MENU;
     root_menu_.submenus = (const struct menu_item_ex **)&root_menu__;
@@ -708,6 +863,11 @@ static int item_callback(int action,
                 if (global_settings.usemrb == 0)
                     return ACTION_EXIT_MENUITEM;
             }
+            else if (this_item == &wps_item) /* M1-XTP */
+            {
+                if (!audio_status() && global_status.resume_index < 0)
+                    return ACTION_EXIT_MENUITEM;
+            }
         break;
     }
     return action;
@@ -737,6 +897,8 @@ static inline int load_screen(int screen)
     enum current_activity activity = ACTIVITY_UNKNOWN;
     if (screen <= GO_TO_ROOT)
         return screen;
+    if (screen == GO_TO_FILEBROWSER) /* M1-XTP: no file browser, music only */
+        screen = GO_TO_DBBROWSER;
     if (screen == old_previous)
         old_previous = GO_TO_ROOT;
     global_status.last_screen = (char)screen;
@@ -982,6 +1144,7 @@ void root_menu(void)
                 /* When we are in the main menu we want the hardware BACK
                  * button to be handled by HOST instead of rockbox */
                 ignore_back_button_stub(true);
+                m1x_daynight_check(false);   /* M1-XTP: day or night theme */
 
                 next_screen = do_menu(&root_menu_, &selected, NULL, false);
 

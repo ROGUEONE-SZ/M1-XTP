@@ -61,8 +61,11 @@ unsigned short percent_to_volt_discharge[11] =
     /* measured values */
     3230, 3620, 3700, 3730, 3750, 3780, 3830, 3890, 3950, 4030, 4160
 #elif defined(IPOD_VIDEO)
-    /* iPod Video 30GB Li-Ion 400mAh */
-    3600, 3720, 3750, 3780, 3810, 3840, 3880, 3950, 4020, 4100, 4180
+    /* iPod Video 30GB Li-Ion 400mAh. M1-XTP: 0% and 10% from a full battery_bench run on a
+     * 5.5 with its original battery and an iFlash card (2026-12-14, 15 h 26 min, playing):
+     * 3600 mV came 32 min before it switched off, so it showed 0% for half an hour. The
+     * other points matched the run within 2%. */
+    3480, 3700, 3750, 3780, 3810, 3840, 3880, 3950, 4020, 4100, 4180
 #elif defined(IPOD_COLOR)
     /* iPod Photo 30GB, see FS#9072 */
     3450, 3660, 3700, 3730, 3750, 3770, 3820, 3870, 3920, 4040, 4170

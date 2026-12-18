@@ -73,6 +73,7 @@ struct skin_draw_info {
 };
 
 extern void sb_set_info_vp(enum screen_type screen, OFFSETTYPE(char*) label);
+#include "m1x_coverwall.h"
 
 /* True during a full refresh. The screen has been cleared, so every
    conditional must draw its branch again, not only the ones whose value
@@ -319,6 +320,11 @@ static bool do_non_text_tags(struct gui_wps *gwps, struct skin_draw_info *info,
             gui_statusbar_draw(&(statusbars.statusbars[gwps->display->screen_type]),
                                info->refresh_type == SKIN_REFRESH_ALL,
                                SKINOFFSETTOPTR(skin_buffer, token->value.data));
+            break;
+        case SKIN_TOKEN_M1X_COVERWALL:
+            /* drawn with the viewport's images, after its text */
+            if (do_refresh)
+                m1x_coverwall_mark(&skin_vp->vp);
             break;
         case SKIN_TOKEN_VIEWPORT_CUSTOMLIST:
             if (do_refresh)

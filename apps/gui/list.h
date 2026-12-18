@@ -58,6 +58,8 @@ enum synclist_cursor
  * Note : we use the ICON type because the real type depends of the plateform
  */
 typedef enum themable_icons list_get_icon(int selected_item, void * data);
+/* M1-XTP: true if choosing the item opens a menu or screen (gets a chevron) */
+typedef bool list_get_opens(int selected_item, void * data);
 /*
  * Text callback
  *  - selected_item : an integer that tells the number of the item to display
@@ -166,6 +168,8 @@ struct gui_synclist
     long scheduled_talk_tick, last_talked_tick, dirty_tick;
 
     list_get_icon *callback_get_item_icon;
+    list_get_opens *callback_get_item_opens;   /* M1-XTP; NULL: nothing opens */
+    list_get_opens *callback_get_item_ticked;  /* M1-XTP; NULL: nothing ticked */
     list_get_name *callback_get_item_name;
     list_speak_item *callback_speak_item;
     list_draw_item *callback_draw_item;
@@ -238,6 +242,7 @@ extern void gui_synclist_init(
     struct viewport parent[NB_SCREENS] /* NOTE: new screens should NOT set this to NULL */
     );
 extern void gui_synclist_set_nb_items(struct gui_synclist * lists, int nb_items);
+extern void gui_synclist_set_opens_callback(struct gui_synclist *lists, list_get_opens *opens_callback);
 extern void gui_synclist_set_icon_callback(struct gui_synclist * lists, list_get_icon icon_callback);
 extern void gui_synclist_set_voice_callback(struct gui_synclist * lists, list_speak_item voice_callback);
 extern void gui_synclist_set_viewport_defaults(struct viewport *vp, enum screen_type screen);
@@ -279,6 +284,8 @@ int skinlist_get_item_number(void);
 int skinlist_get_item_row(void);
 int skinlist_get_item_column(void);
 enum themable_icons skinlist_get_item_icon(int offset, bool wrap);
+bool skinlist_get_item_opens(int offset, bool wrap);
+bool skinlist_get_item_ticked(int offset, bool wrap);
 bool skinlist_needs_scrollbar(enum screen_type screen);
 void skinlist_get_scrollbar(int* nb_item, int* first_shown, int* last_shown);
 int skinlist_get_line_count(enum screen_type screen, struct gui_synclist *list);
@@ -333,6 +340,7 @@ struct simplelist_info {
     struct list_selection_color *selection_color;
 #endif
     void *callback_data; /* data for callbacks */
+    list_get_opens *get_ticked; /* M1-XTP: the current choice gets a tick; can be NULL */
 };
 
 #define SIMPLELIST_MAX_LINES 32
@@ -377,4 +385,5 @@ void simplelist_info_init(struct simplelist_info *info, char* title,
     before the list is dislplayed for the first time */
 bool simplelist_show_list(struct simplelist_info *info);
 
+void m1x_letter_font_preload(void);   /* M1-XTP: at start-up, before music */
 #endif /* _GUI_LIST_H_ */

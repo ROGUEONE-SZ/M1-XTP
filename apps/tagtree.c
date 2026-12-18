@@ -38,6 +38,7 @@
 #include "settings.h"
 #include "tagcache.h"
 #include "tagtree.h"
+#include "m1x_search.h"
 #include "lang.h"
 #include "logf.h"
 #include "talk.h"
@@ -122,6 +123,8 @@ enum variables {
     menu_reload,
     menu_edit,
     menu_shuffle_songs,
+    menu_album_flow,   /* M1-XTP: "Album Flow" opens PictureFlow */
+    menu_playlists,    /* M1-XTP: "Playlists" opens the playlist list */
 };
 
 /* Capacity 10 000 entries (for example 10k different artists) */
@@ -405,6 +408,8 @@ static int get_tag(int *tag)
         TAG_MATCH("%root_menu", var_rootmenu) \
         TAG_MATCH("albumartist", tag_albumartist) \
         TAG_MATCH("%edit_menus", menu_edit) \
+        TAG_MATCH("%album_flow", menu_album_flow) \
+        TAG_MATCH("%playlists", menu_playlists) \
         TAG_MATCH("lastelapsed", tag_lastelapsed) \
         TAG_MATCH("%menu_start", var_menu_start) \
         TAG_MATCH("%byfirstletter", menu_byfirstletter) \
@@ -1398,6 +1403,14 @@ static bool parse_menu(const char *filename)
 
 static void tagtree_unload(struct tree_context *c)
 {
+    /* M1-XTP: nothing loaded (handle 0) means nothing to unload; pinning 0 panics */
+    if (tagtree_handle <= 0)
+    {
+        tagtree_handle = 0;
+        tagtree_buf_used = 0;
+        tagtree_bufsize = 0;
+        return;
+    }
     /* may be spurious... */
     core_pin(tagtree_handle);
 
@@ -1654,14 +1667,7 @@ static int retrieve_entries(struct tree_context *c, int offset, bool init)
     /* Show search progress straight away if the disk needs to spin up,
        otherwise show it after the normal 1/2 second delay */
     show_search_progress(
-#ifdef HAVE_DISK_STORAGE
-#ifdef HAVE_TC_RAMCACHE
-        tagcache_is_in_ram() ? true :
-#endif
-        storage_disk_is_active()
-#else
-        true
-#endif
+        true /* M1-XTP: always wait before showing any progress */
         , 0, 0, 0);
 
     if (c->currtable == TABLE_ALLSUBENTRIES || c->currtable == TABLE_ALLSUBENTRIES_SORTED_BY_ALBUMS)
@@ -2029,6 +2035,27 @@ entry_skip_formatter:
 
 }
 
+/* M1-XTP: true if the playlist folder holds at least one playlist */
+static bool m1x_has_playlists(void)
+{
+    char dir[MAX_PATH];
+    catalog_get_directory(dir, sizeof dir);
+    DIR *d = opendir(dir);
+    if (!d)
+        return false;
+    bool found = false;
+    struct dirent *e;
+    while (!found && (e = readdir(d)) != NULL)
+    {
+        const char *ext = strrchr((const char *)e->d_name, '.');
+        if (e->d_name[0] != '.' && ext &&
+            (!strcasecmp(ext, ".m3u") || !strcasecmp(ext, ".m3u8")))
+            found = true;
+    }
+    closedir(d);
+    return found;
+}
+
 static int load_root(struct tree_context *c)
 {
     struct tagentry *dptr = core_get_data(c->cache.entries_handle);
@@ -2046,8 +2073,15 @@ static int load_root(struct tree_context *c)
     if (menu->itemcount > c->cache.max_entries)
             panicf("%s tree_cache too small", __func__);
 
+    int shown = 0;
+    bool any_playlists = m1x_has_playlists();
     for (i = 0; i < menu->itemcount; i++)
     {
+        /* M1-XTP: "Playlists" stays hidden until there is at least one playlist */
+        if (menu->items[i]->type == menu_next && menu->items[i]->si.tagorder_count > 0
+            && menu->items[i]->si.tagorder[0] == menu_playlists && !any_playlists)
+            continue;
+        shown++;
 
         dptr->name = (char*)menu->items[i]->name;
 
@@ -2085,9 +2119,9 @@ static int load_root(struct tree_context *c)
     }
 
     current_offset = 0;
-    current_entry_count = i;
+    current_entry_count = shown;
 
-    return i;
+    return shown;
 }
 
 int tagtree_load(struct tree_context* c)
@@ -2215,6 +2249,23 @@ int tagtree_enter(struct tree_context* c, bool is_visible)
     }
     newextra = dptr->newtable;
 
+    /* M1-XTP: "Album Flow" and "Playlists" in the Music menu are actions,
+     * not database lists. Run them and go to Now Playing if music started. */
+    if (c->currtable == TABLE_ROOT && newextra == TABLE_NAVIBROWSE
+        && menu->items[seek]->si.tagorder_count > 0)
+    {
+        int first = menu->items[seek]->si.tagorder[0];
+        if (first == menu_album_flow)
+        {
+            if (plugin_load(PLUGIN_DEMOS_DIR "/pictureflow.rock", NULL)
+                    == PLUGIN_GOTO_WPS)
+                return GO_TO_WPS;
+            return 0;
+        }
+        if (first == menu_playlists)
+            return catalog_view_playlists() ? GO_TO_WPS : 0;
+    }
+
     if (c->dirlevel >= MAX_DIR_LEVELS)
         return 0;
 
@@ -2320,7 +2371,13 @@ int tagtree_enter(struct tree_context* c, bool is_visible)
                         }
                         else
                         {
+#if CONFIG_KEYPAD == IPOD_4G_PAD && defined(HAVE_LCD_COLOR)
+                            /* M1-XTP: the letter wheel, empty each time */
+                            searchstring[0] = '\0';
+                            rc = m1x_search_input("Search", searchstring, SEARCHSTR_SIZE);
+#else
                             rc = kbd_input(searchstring, SEARCHSTR_SIZE, NULL);
+#endif
                             if (rc < 0 || !searchstring[0])
                             {
                                 tagtree_exit(c, is_visible);
@@ -2694,11 +2751,7 @@ static bool tagtree_insert_selection(int position, bool queue,
     int ret;
 
     show_search_progress(
-#ifdef HAVE_DISK_STORAGE
-        storage_disk_is_active()
-#else
-        true
-#endif
+        true /* M1-XTP: always wait before showing any progress */
         , 0, 0, 0);
 
     newtable = tagtree_get_entry(tc, tc->selected_item)->newtable;
@@ -2946,6 +2999,16 @@ int tagtree_get_attr(struct tree_context* c)
     }
 
     return attr;
+}
+
+/* M1-XTP: is the selected entry an album (Albums, or the albums of an artist or genre)?
+ * Not the special "<All tracks>" style entries. */
+bool tagtree_m1x_selected_is_album(struct tree_context* c)
+{
+    if (c->currtable != TABLE_NAVIBROWSE || csi->tagorder[c->currextra] != tag_album)
+        return false;
+    struct tagentry *e = tagtree_get_entry(c, c->selected_item);
+    return e && e->newtable == TABLE_NAVIBROWSE && P2ID((unsigned char *)e->name) < 0;
 }
 
 int tagtree_get_icon(struct tree_context* c)

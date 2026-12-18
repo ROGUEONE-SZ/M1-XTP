@@ -260,6 +260,14 @@ void update_runtime(void);
 void zero_runtime(void);
 void settings_load(void) INIT_ATTR;
 bool settings_load_config(const char* file, bool apply);
+void m1x_theme_reserve_init(void);   /* M1-XTP: main(), before the main menu */
+void *m1x_borrow_reserve(size_t *size);  /* M1-XTP: Album Flow's slide cache */
+void m1x_return_reserve(void);
+/* M1-XTP: a screen that loads fonts or pictures (Clock, About) frees the theme
+ * reserve first, so what it loads fits there instead of squeezing the music
+ * buffer, which stops and restarts the music; it takes it back on close */
+void m1x_reserve_lend(void);
+void m1x_reserve_take_back(void);
 
 void status_save(bool force);
 int settings_save(void);
@@ -288,6 +296,8 @@ void sound_settings_apply(void);
  * skin buffer is reset properly
  */
 void settings_apply_skins(void);
+void m1x_skins_load(void);   /* M1-XTP: start-up's two halves of settings_apply_skins() */
+void m1x_skins_show(void);
 
 void settings_apply(bool read_disk);
 void settings_apply_pm_range(void);
@@ -347,6 +357,8 @@ struct system_status
 #endif
     int runtime;       /* current runtime since last charge */
     int topruntime;    /* top known runtime */
+    int m1x_played_charge;  /* M1-XTP: seconds of music played since the last charge */
+    int m1x_played_total;   /* M1-XTP: seconds of music played in all */
 #ifdef HAVE_DIRCACHE
     int dircache_size;      /* directory cache structure last size, 22 bits */
 #endif
@@ -363,6 +375,8 @@ struct system_status
     int resume_modified; /* playlist is modified (=> warn before erase) */
     char browse_last_folder[MAX_PATH];/* only saved if keep_directory = true */
 };
+
+#define M1X_NP_VIEWS 2   /* M1-XTP: Art, DJ Droid */
 
 struct user_settings
 {
@@ -589,9 +603,7 @@ struct user_settings
     int scrollbar;    /* SCROLLBAR_* enum values */
     int scrollbar_width;
 
-#ifdef HAVE_TOUCHSCREEN
-    int list_line_padding;
-#endif
+    int list_line_padding; /* M1-XTP: on all targets, not just touchscreens */
 #if LCD_DEPTH > 1
     int list_separator_height; /* -1=auto (== 1 currently), 0=disabled, X=height in pixels */
     int list_separator_color;
@@ -622,6 +634,22 @@ struct user_settings
     int tagcache_ram;        /* load tagcache to ram: 1=on, 2=quick (ignore dircache) */
 #endif
     bool tagcache_autoupdate; /* automatically keep tagcache in sync? */
+    bool m1x_allow_delete;
+    bool m1x_np_on_resume;   /* M1-XTP: Play while stopped resumes and opens Now Playing */
+    int m1x_np_view;         /* M1-XTP: Now Playing view, cycled by the centre button */
+    int m1x_np_open;         /* M1-XTP: Now Playing opens on 0 last view, 1 Album Art, 2 DJ Droid */
+    bool m1x_np_clock;       /* M1-XTP: clock in the Now Playing header (skins: %?St(m1x_np_clock)) */
+    bool m1x_chirp;          /* M1-XTP: the droid chirps (start-up, library refreshed, goodbye) */
+    bool m1x_batt_pct;       /* M1-XTP: battery % in the headers (skins: %?St(m1x_batt_pct)) */
+    bool m1x_menu_hold_np;   /* M1-XTP: holding Menu while music plays opens Now Playing */
+    int m1x_wheel;           /* M1-XTP: wheel speed 0 slow, 1 normal, 2 fast */
+    bool m1x_games;          /* M1-XTP: Extras > Games shown (the Mac app switches it) */
+    int m1x_clock_screen;    /* M1-XTP: droid clock by itself: 0 off, 1 on the charger, 2 when idle */
+    bool m1x_reduce_motion;  /* M1-XTP: stills instead of the droid's animations */
+    int m1x_clock_style;     /* M1-XTP: droid clock face 0 analog, 1 digital, 2 turntable, 3 big time, 4 minimal, 5 droid mood */
+    char m1x_night_theme[40];  /* M1-XTP: theme from 19:00 to 07:00 ("" = off) */
+    char m1x_day_theme[40];    /* M1-XTP: the theme to come back to in the morning */
+    char m1x_eq_preset[32];  /* M1-XTP: name of the Equalizer preset in use ("" = none) */   /* M1-XTP: Delete Album / Delete Song on the iPod (off unless the Mac app turns it on) */
     bool autoresume_enable;   /* enable auto-resume feature? */
     int autoresume_automatic; /* resume next track? 0=never, 1=always,
                                  2=custom */

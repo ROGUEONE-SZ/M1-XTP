@@ -17,6 +17,8 @@
  * KIND, either express or implied.
  *
  ****************************************************************************/
+#include "m1x_busy.h"
+bool m1x_skins_loading;
 #include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -44,6 +46,7 @@
 void skin_data_free_buflib_allocs(struct wps_data *wps_data);
 #ifdef HAVE_ALBUMART
 void playback_release_aa_slot(int slot);
+void playback_m1x_hold_aa_slots(bool hold);
 #endif
 char* wps_default_skin(enum screen_type screen);
 char* default_radio_skin(enum screen_type screen);
@@ -166,14 +169,34 @@ static void skin_reset_buffers(int item, int screen)
 #endif
 }
 
+/* M1-XTP: start-up loads the skins while the startup animation still plays
+ * (m1x_skins_load), and shows them once it has ended (m1x_skins_show). */
+void m1x_skins_load(void);
+void m1x_skins_show(void);
 void settings_apply_skins(void)
+{
+    /* M1-XTP: loading a theme takes a few seconds: the droid at work (Night
+     * Theme switching by itself, Reset Settings...), unless one is already up */
+    if (!m1x_busy_recent())
+        m1x_busy_hold("Loading the theme", NULL);
+    m1x_skins_load();
+    m1x_skins_show();
+}
+
+void m1x_skins_load(void)
 {
     int i;
 
-    if (audio_status() & AUDIO_STATUS_PLAY)
-        audio_stop();
+    /* M1-XTP: stock Rockbox stopped the music here on every theme change. The
+     * new theme's images and fonts now go into memory set aside for themes
+     * (settings_apply_theme), and cover sizes stay claimed across themes, so the
+     * music buffer is left alone and the music keeps playing. */
 
+    m1x_skins_loading = true;     /* the busy droid keeps off the half-made skins */
     bool first_run = skin_backdrop_init();
+#ifdef HAVE_ALBUMART
+    playback_m1x_hold_aa_slots(true);
+#endif
 
     if (!first_run)
     {
@@ -198,6 +221,15 @@ void settings_apply_skins(void)
         }
     }
 
+#ifdef HAVE_ALBUMART
+    playback_m1x_hold_aa_slots(false);
+#endif
+    m1x_skins_loading = false;
+}
+
+void m1x_skins_show(void)
+{
+    m1x_busy_release();   /* a "Loading" droid is done */
     /* any backdrop that was loaded with "-" has to be reloaded because
      * the setting may have changed */
     skin_backdrop_load_setting();
@@ -365,6 +397,17 @@ bool skin_do_full_update(enum skinnable_screens skin,
     bool ret = (skins[skin][screen].needs_full_update || vp_is_dirty);
     skins[skin][screen].needs_full_update = false;
     return ret;
+}
+
+/* M1-XTP: the same question without clearing the answer (the droid's own
+ * frames must leave a pending full update to the normal refresh) */
+bool skins_needs_full_update_peek(enum skinnable_screens skin,
+                                  enum screen_type screen)
+{
+    struct viewport *vp = *(screens[screen].current_viewport);
+    return skins[skin][screen].needs_full_update ||
+           (((vp->flags & VP_FLAG_VP_SET_CLEAN) == VP_FLAG_VP_DIRTY) &&
+            get_current_activity() == ACTIVITY_WPS);
 }
 
 /* tell a skin to do a full update next time */

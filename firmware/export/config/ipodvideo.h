@@ -203,6 +203,11 @@
 /* USB On-the-go */
 #define CONFIG_USBOTG USBOTG_ARC
 
+/* M1-XTP: write to the card in 64 KB pieces over USB (Rockbox's default for hard-drive iPods is 24 KB).
+   Fewer, larger commands for an iFlash card; 64 KB is what this USB driver (4 x 16 KB descriptors)
+   already moves on the SD players that share it, e.g. the Sansa e200. */
+#define USB_WRITE_BUFFER_SIZE (1024*64)
+
 /* enable these for the experimental usb stack */
 #define HAVE_USBSTACK
 #define USB_VENDOR_ID 0x05ac
@@ -216,6 +221,14 @@
 #define HAVE_WHEEL_POSITION
 
 #define HAVE_HARDWARE_CLICK
+
+#ifndef BOOTLOADER
+/* Two thread slots more than the 17: those in use reach 16 in normal use,
+   17 once an iAP accessory was used and 18 with a voice file as well; a
+   thread that can't be made costs MP3 playback, Cover Flow or USB's
+   write-behind */
+#define TARGET_EXTRA_THREADS 2
+#endif
 
 /* define this if the device has larger sectors when accessed via USB */
 #define MAX_VIRT_SECTOR_SIZE 2048

@@ -37,6 +37,7 @@
 #endif
 #include "rbpaths.h"
 #include "settings_list.h"
+#include "m1x_quick.h"
 #include "usb.h"
 #include "audio.h"
 #include "power.h"
@@ -1100,6 +1101,8 @@ const struct settings_list settings[] = {
     SYSTEM_STATUS(0, resume_modified, 0,     "PLM"),
     SYSTEM_STATUS(0, runtime,         0,     "CRT"),
     SYSTEM_STATUS(0, topruntime,      0,     "TRT"),
+    SYSTEM_STATUS(0, m1x_played_charge, 0,  "R1PC"),
+    SYSTEM_STATUS(0, m1x_played_total,  0,  "R1PT"),
     SYSTEM_STATUS(0, last_screen,    -1,     "PVS"),
     SYSTEM_STATUS(0, last_browser,    0,     "BRS"),
 /* sound settings */
@@ -1360,12 +1363,11 @@ const struct settings_list settings[] = {
     INT_SETTING(F_THEMESETTING, scrollbar_width, LANG_SCROLLBAR_WIDTH, 6,
                 "scrollbar width",UNIT_INT, 3, MAX(LCD_WIDTH/10,25), 1,
                 NULL, NULL, NULL),
-#ifdef HAVE_TOUCHSCREEN
+    /* M1-XTP: available on all targets so themes can set row height */
     TABLE_SETTING(F_THEMESETTING|F_ALLOW_ARBITRARY_VALS, list_line_padding, LANG_LIST_LINE_PADDING,
                   -1, "list padding", "auto,off", UNIT_PIXEL, list_pad_formatter,
                   list_pad_getlang, NULL, 16,
                   -1,0,2,4,6,8,10,12,16,20,24,28,32,38,44,50),
-#endif
 #if LCD_DEPTH > 1
     TABLE_SETTING(F_THEMESETTING|F_ALLOW_ARBITRARY_VALS, list_separator_height, LANG_LIST_SEPARATOR,
                   0, "list separator height", "auto,off", UNIT_PIXEL,
@@ -1910,7 +1912,7 @@ const struct settings_list settings[] = {
     TEXT_SETTING(0, autoresume_paths, "autoresume next track paths",
                  "/podcast:/podcasts", NULL, NULL),
 
-    OFFON_SETTING(0, runtimedb, LANG_RUNTIMEDB_ACTIVE, false,
+    OFFON_SETTING(0, runtimedb, LANG_RUNTIMEDB_ACTIVE, true,   /* M1-XTP: play counts for smart playlists */
                   "gather runtime data", NULL),
     TEXT_SETTING(0, tagcache_scan_paths, "database scan paths",
                  DEFAULT_TAGCACHE_SCAN_PATHS, NULL, NULL),
@@ -2120,12 +2122,39 @@ const struct settings_list settings[] = {
 #ifdef HAVE_TAGCACHE
 #ifdef HAVE_TC_RAMCACHE
     CHOICE_SETTING(F_BANFROMQS, tagcache_ram, LANG_TAGCACHE_RAM,
-                   0, "tagcache_ram", "off,on,quick",
+                   1 /* M1-XTP: on, so browsing never waits for the disk */, "tagcache_ram", "off,on,quick",
                    NULL, 3,
                    ID2P(LANG_OFF), ID2P(LANG_ON), ID2P(LANG_QUICK_IGNORE_DIRACHE)),
 #endif
     OFFON_SETTING(F_BANFROMQS, tagcache_autoupdate, LANG_TAGCACHE_AUTOUPDATE, false,
                   "tagcache_autoupdate", NULL),
+    /* M1-XTP: deleting on the iPod; the Mac app's menu builder writes this line */
+    OFFON_SETTING(F_BANFROMQS, m1x_allow_delete, LANG_DELETE, false,
+                  "m1x_allow_delete", NULL),
+    OFFON_SETTING(F_BANFROMQS, m1x_np_on_resume, LANG_RESUME_PLAYBACK, true,
+                  "m1x_np_on_resume", NULL),
+    /* M1-XTP: 0 album art, 1 DJ Droid (skins read it with %?St(m1x_np_view)) */
+    INT_SETTING(F_BANFROMQS, m1x_np_view, LANG_RESUME_PLAYBACK, 0, "m1x_np_view",
+                UNIT_INT, 0, M1X_NP_VIEWS - 1, 1, NULL, NULL, NULL),
+    INT_SETTING(F_BANFROMQS, m1x_np_open, LANG_RESUME_PLAYBACK, 0, "m1x_np_open",
+                UNIT_INT, 0, M1X_NP_VIEWS, 1, NULL, NULL, NULL),
+    OFFON_SETTING(F_BANFROMQS, m1x_np_clock, LANG_TIMEFORMAT, true, "m1x_np_clock", NULL),
+    OFFON_SETTING(F_BANFROMQS, m1x_chirp, LANG_BEEP, false, "m1x_chirp", NULL),
+    OFFON_SETTING(F_BANFROMQS, m1x_batt_pct, LANG_BATTERY_DISPLAY, true, "m1x_batt_pct", NULL),
+    OFFON_SETTING(F_BANFROMQS, m1x_menu_hold_np, LANG_RESUME_PLAYBACK, true,
+                  "m1x_menu_hold_np", NULL),
+    INT_SETTING(F_BANFROMQS, m1x_wheel, LANG_RESUME_PLAYBACK, 1, "m1x_wheel",
+                UNIT_INT, 0, 2, 1, NULL, NULL, m1x_wheel_apply),
+    OFFON_SETTING(F_BANFROMQS, m1x_games, LANG_PLUGINS, true, "m1x_games", NULL),
+    INT_SETTING(F_BANFROMQS, m1x_clock_screen, LANG_TIMEFORMAT, 1, "m1x_clock_screen",
+                UNIT_INT, 0, 2, 1, NULL, NULL, NULL),
+    INT_SETTING(F_BANFROMQS, m1x_clock_style, LANG_TIMEFORMAT, 0, "m1x_clock_style",
+                UNIT_INT, 0, 1, 1, NULL, NULL, NULL),
+    OFFON_SETTING(F_BANFROMQS, m1x_reduce_motion, LANG_TIMEFORMAT, false,
+                  "m1x_reduce_motion", NULL),
+    TEXT_SETTING(0, m1x_eq_preset, "m1x_eq_preset", "", NULL, NULL),
+    TEXT_SETTING(0, m1x_night_theme, "m1x_night_theme", "", NULL, NULL),
+    TEXT_SETTING(0, m1x_day_theme, "m1x_day_theme", "", NULL, NULL),
 #endif
     CHOICE_SETTING(F_TEMPVAR, default_codepage, LANG_DEFAULT_CODEPAGE, 14,
                    "default codepage",
@@ -2210,12 +2239,12 @@ const struct settings_list settings[] = {
 #endif
 #endif
 #ifdef HAVE_HEADPHONE_DETECTION
-    CHOICE_SETTING(0, unplug_mode, LANG_HEADPHONE_UNPLUG, 0,
+    CHOICE_SETTING(0, unplug_mode, LANG_HEADPHONE_UNPLUG, 1,   /* M1-XTP: pause */
                    "pause on headphone unplug", "off,pause,pause and resume",
                    NULL, 3, ID2P(LANG_OFF), ID2P(LANG_PAUSE),
                    ID2P(LANG_HEADPHONE_UNPLUG_RESUME)),
     OFFON_SETTING(0, unplug_autoresume,
-                  LANG_HEADPHONE_UNPLUG_DISABLE_AUTORESUME, false,
+                  LANG_HEADPHONE_UNPLUG_DISABLE_AUTORESUME, true,   /* M1-XTP */
                   "disable autoresume if phones not present",NULL),
 #endif
     INT_SETTING(F_TIME_SETTING, pause_rewind, LANG_PAUSE_REWIND, 0,
@@ -2285,7 +2314,7 @@ const struct settings_list settings[] = {
                   UNIT_SEC, formatter_time_unit_0_is_skip_track,
                   getlang_time_unit_0_is_skip_track, NULL,
                   25, timeout_sec_common),
-    CHOICE_SETTING(F_CB_ON_SELECT_ONLY, start_in_screen, LANG_START_SCREEN, 1,
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY, start_in_screen, LANG_START_SCREEN, 4, /* M1-XTP: resume (Now Playing) */
                    "start in screen", "previous,root,files,"
 #ifdef HAVE_TAGCACHE
 #define START_DB_COUNT 1

@@ -414,8 +414,15 @@ static struct font* font_load_header(int fd, struct font *pheader,
 }
 
 /* load a font with room for glyphs, limited to bufsize if not zero */
+/* M1-XTP: per-font load times for the boot log (m1x_bootlog.c):
+ * open+header / setup (tables, extra opens) / opening the .gc file / glyph preload */
+struct m1x_font_time m1x_font_ms[M1X_FONT_TIMES];
+int m1x_font_count;
+static long m1x_gc_open_tick;
+
 int font_load_ex( const char *path, size_t buf_size, int glyphs )
 {
+    long m1x_t0 = current_tick;
     /* needed to handle the font properly after it's loaded */
     size_t path_len = strlen(path);
     if ( path_len >= MAX_PATH )
@@ -450,6 +457,7 @@ int font_load_ex( const char *path, size_t buf_size, int glyphs )
         return -1;
     }
 
+    long m1x_t1 = current_tick;
     /* examine f and calc buffer size */
     bool cached = false;
     size_t bufsize = buf_size;
@@ -549,6 +557,10 @@ int font_load_ex( const char *path, size_t buf_size, int glyphs )
     pdata = core_get_data_pinned(handle);
     pdata->refcount     = 1;
     pdata->path = pdata->buffer + bufsize;
+    /* M1-XTP: upstream never stored this, so the "already loaded" check above
+     * saw 0 (or junk) and reloaded a shared font from disk every time a second
+     * skin asked for it: two whole font loads on every start */
+    pdata->path_bufsz = path_bufsz;
     /* save load path so we can recognize this font later */
     memcpy(pdata->path, path, path_len+1);
 
@@ -579,7 +591,19 @@ int font_load_ex( const char *path, size_t buf_size, int glyphs )
         pf->fd_width  = open( path, O_RDONLY|O_BINARY );
         pf->fd_offset = open( path, O_RDONLY|O_BINARY );
 
+        long m1x_t2 = current_tick;
+        m1x_gc_open_tick = m1x_t2;
         glyph_cache_load( path, pf );
+        if (m1x_font_count < M1X_FONT_TIMES)
+        {
+            struct m1x_font_time *ft = &m1x_font_ms[m1x_font_count++];
+            const char *slash = strrchr(path, '/');
+            strlcpy(ft->name, slash ? slash + 1 : path, sizeof ft->name);
+            ft->ms[0] = (m1x_t1 - m1x_t0) * (1000 / HZ);
+            ft->ms[1] = (m1x_t2 - m1x_t1) * (1000 / HZ);
+            ft->ms[2] = (m1x_gc_open_tick - m1x_t2) * (1000 / HZ);
+            ft->ms[3] = (current_tick - m1x_gc_open_tick) * (1000 / HZ);
+        }
 
         /* cached font: pf->fd stays open until the font is unloaded */
         close( pf->fd_width );
@@ -750,6 +774,38 @@ void set_ui_font(int font)
         ui_font = FONT_LASTUSERFONT;
 }
 
+/* M1-XTP: read-ahead while a font preloads its glyphs (glyph_cache_load): each
+ * glyph needs its width, its offset and its pixels from three places in the
+ * file; three 4 KB windows turn ~670 small reads a font into a handful.
+ * Only the thread doing the preload uses them. */
+#define RA_SIZE 4096
+static unsigned char *ra_buf;
+static unsigned int ra_thread;
+static struct { int fd; off_t start; int len; } ra[3];
+
+static int ra_read(int which, int fd, off_t off, void *dst, int n)
+{
+    if (ra_buf && n <= RA_SIZE && thread_self() == ra_thread)
+    {
+        if (ra[which].fd != fd || off < ra[which].start
+            || off + n > ra[which].start + ra[which].len)
+        {
+            lseek(fd, off, SEEK_SET);
+            int got = read(fd, ra_buf + which * RA_SIZE, RA_SIZE);
+            ra[which].fd = fd;
+            ra[which].start = off;
+            ra[which].len = got < 0 ? 0 : got;
+        }
+        if (off + n <= ra[which].start + ra[which].len)
+        {
+            memcpy(dst, ra_buf + which * RA_SIZE + (off - ra[which].start), n);
+            return n;
+        }
+    }
+    lseek(fd, off, SEEK_SET);
+    return read(fd, dst, n);
+}
+
 /*
  * Reads an entry into cache entry
  */
@@ -770,8 +826,7 @@ load_cache_entry(struct font_cache_entry* p, void* callback_data)
             fd = pf->fd_width;
         else
             fd = pf->fd;
-        lseek(fd, width_offset, SEEK_SET);
-        read(fd, &(p->width), 1);
+        ra_read(0, fd, width_offset, &(p->width), 1);
     }
     else
     {
@@ -788,15 +843,13 @@ load_cache_entry(struct font_cache_entry* p, void* callback_data)
             fd = pf->fd_offset;
         else
             fd = pf->fd;
-        lseek(fd, offset, SEEK_SET);
-        unsigned char tmp[2];
-        if (read (fd, tmp, 2) == 2)
+        unsigned char tmp[4];
+        int want = pf->long_offset ? 4 : 2;
+        if (ra_read(1, fd, offset, tmp, want) == want)
         {
             bitmap_offset = tmp[0] | (tmp[1] << 8);
-            if (pf->long_offset) {
-                if (read (fd, tmp, 2) == 2)
-                    bitmap_offset |= (tmp[0] << 16) | (tmp[1] << 24);
-            }
+            if (pf->long_offset)
+                bitmap_offset |= (tmp[2] << 16) | (tmp[3] << 24);
         }
     }
     else
@@ -805,9 +858,8 @@ load_cache_entry(struct font_cache_entry* p, void* callback_data)
     }
 
     int32_t file_offset = FONT_HEADER_SIZE + bitmap_offset;
-    lseek(pf->fd, file_offset, SEEK_SET);
     int src_bytes = glyph_bytes(pf, p->width);
-    read(pf->fd, p->bitmap, src_bytes);
+    ra_read(2, pf->fd, file_offset, p->bitmap, src_bytes);
 
     lock_font_handle(pf->handle, false);
 }
@@ -1008,7 +1060,18 @@ static NO_INLINE void glyph_cache_load(const char *font_path, struct font *pf)
         if ( sort_size > MAX_SORT )
              sort_size = MAX_SORT;
 
+        /* M1-XTP: read-ahead windows for the preload (freed at the end) */
+        int ra_handle = core_alloc(3 * RA_SIZE);
+        if (ra_handle > 0)
+        {
+            ra_buf = core_get_data_pinned(ra_handle);
+            ra_thread = thread_self();
+            for (int k = 0; k < 3; k++)
+                ra[k].fd = -1;
+        }
+
         fd = font_path_open_glyphcache(font_path, O_RDONLY|O_BINARY);
+        m1x_gc_open_tick = current_tick;
 #ifdef TRY_DEFAULT_GLYPHCACHE
         /* if font specific file fails, try default */
         if (fd < 0)
@@ -1064,6 +1127,12 @@ static NO_INLINE void glyph_cache_load(const char *font_path, struct font *pf)
             /* load latin1 chars into cache */
             for ( ch = 32 ; ch < 256  && ch < pf->cache._capacity + 32; ch++ )
                 font_get_bits(pf, ch);
+        }
+        if (ra_handle > 0)
+        {
+            ra_buf = NULL;
+            core_put_data_pinned(core_get_data(ra_handle));
+            core_free(ra_handle);
         }
     }
     return;

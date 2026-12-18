@@ -1112,6 +1112,12 @@ void main(void)
 #endif
         if (rc != 0) {
             printf("Storage error: %d", rc);
+#ifdef IPOD_NANO3G
+            /* the chip itself didn't answer (seen once after Apple's
+             * firmware restarted itself): a MENU+SELECT reset clears it */
+            if (rc == NAND_ERR_READY_CMD || rc == NAND_ERR_RESET_CMD)
+                printf("Flash chip did not answer.");
+#endif
 #ifdef IPOD_NANO4G
             printf("NAND %08lx x %u", (unsigned long)nand_chip_id(),
                    nand_get_bank_count());
