@@ -19,6 +19,7 @@ main.c
 m1x_bootanim.c
 m1x_delete.c
 m1x_album.c
+m1x_stopwatch.c
 m1x_bootlog.c
 m1x_quick.c
 m1x_np.c

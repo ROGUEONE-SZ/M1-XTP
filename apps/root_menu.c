@@ -25,6 +25,7 @@
 #include "appevents.h"
 #include "menu.h"
 #include "root_menu.h"
+#include "m1x_stopwatch.h"
 #include "m1x_clock.h"
 #include "m1x_daynight.h"
 #include "m1x_quick.h"
@@ -662,6 +663,7 @@ static const struct menu_item_ex shuffle_item =
 /* M1-XTP: the droid clock (m1x_clock.c) instead of the stock Clock plugin */
 MENUITEM_FUNCTION(extras_clock, 0, "Clock", m1x_clock_menu, NULL, Icon_NOICON);
 MENUITEM_FUNCTION(extras_sleep, 0, "Sleep Timer", m1x_sleep_screen, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(extras_stopwatch, 0, "Stopwatch", m1x_stopwatch_menu, NULL, Icon_NOICON);
 /* Extras > Games: M1-XTP's own games only (every other game plugin stays out
  * of the menus); each loads when opened. The Mac app switches the item with
  * m1x_games. */
@@ -698,7 +700,7 @@ MENUITEM_FUNCTION_W_PARAM(extras_battery, 0, "Battery Test", m1x_run_plugin,
 #endif
 /* M1-XTP: no photos or videos; Screen Lock is left to the Hold switch */
 MAKE_MENU(extras_menu, "Extras", NULL, Icon_NOICON,
-          &extras_clock, &extras_sleep, &games_menu M1X_BATTERY_ITEM);
+          &extras_clock, &extras_stopwatch, &extras_sleep, &games_menu M1X_BATTERY_ITEM);
 
 struct menu_item_ex root_menu_;
 static struct menu_callback_with_desc root_menu_desc = {
