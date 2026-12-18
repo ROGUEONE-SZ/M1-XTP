@@ -3,7 +3,7 @@
  *
  * The covers are prepared by M1-XTP Sync at sync time, already cropped to the
  * panel and in the LCD's own pixel format, so the iPod never decodes a JPEG:
- *   /.m1xtp/covers/c000.r1c, c001.r1c, ...   "R1CW", u16 width, u16 height,
+ *   /.m1xtp/covers/c000.m1c, c001.m1c, ...   "M1CW", u16 width, u16 height,
  *                                            then width*height RGB565 pixels (LE)
  */
 #ifndef M1X_COVERWALL_H

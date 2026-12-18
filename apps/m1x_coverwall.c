@@ -74,7 +74,7 @@ static unsigned long usec(void)
 
 static void cover_path(char *buf, size_t size, int i)
 {
-    snprintf(buf, size, CW_DIR "/c%03d.r1c", i);
+    snprintf(buf, size, CW_DIR "/c%03d.m1c", i);
 }
 
 static void count_covers(void)
@@ -100,7 +100,7 @@ static bool load(int s, int i)
     int fd = open(path, O_RDONLY);
     if (fd < 0)
         return false;
-    bool ok = read(fd, head, 8) == 8 && !memcmp(head, "R1CW", 4) &&
+    bool ok = read(fd, head, 8) == 8 && !memcmp(head, "M1CW", 4) &&
               (head[4] | head[5] << 8) == CW_W && (head[6] | head[7] << 8) == CW_H &&
               read(fd, slot_px[s], sizeof slot_px[s]) == (ssize_t)sizeof slot_px[s];
     close(fd);
