@@ -277,10 +277,10 @@
     *: "Cancelled"
   </source>
   <dest>
-    *: "Cancelled"
+    *: "Canceled"
   </dest>
   <voice>
-    *: "Cancelled"
+    *: "Canceled"
   </voice>
 </phrase>
 <phrase>
@@ -1136,10 +1136,10 @@
     *: "Centre Frequency"
   </source>
   <dest>
-    *: "Centre Frequency"
+    *: "Center Frequency"
   </dest>
   <voice>
-    *: "Centre frequency"
+    *: "Center frequency"
   </voice>
 </phrase>
 <phrase>
@@ -2610,11 +2610,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Background Colour"
+    lcd_color: "Background Color"
   </dest>
   <voice>
     *: none
-    lcd_color: "Background Colour"
+    lcd_color: "Background Color"
   </voice>
 </phrase>
 <phrase>
@@ -2627,11 +2627,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Foreground Colour"
+    lcd_color: "Foreground Color"
   </dest>
   <voice>
     *: none
-    lcd_color: "Foreground Colour"
+    lcd_color: "Foreground Color"
   </voice>
 </phrase>
 <phrase>
@@ -2644,11 +2644,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Reset Colours"
+    lcd_color: "Reset Colors"
   </dest>
   <voice>
     *: none
-    lcd_color: "Reset Colours"
+    lcd_color: "Reset Colors"
   </voice>
 </phrase>
 <phrase>
@@ -2695,7 +2695,7 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Invalid colour"
+    lcd_color: "Invalid color"
   </dest>
   <voice>
     *: none
@@ -9040,11 +9040,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Primary Colour"
+    lcd_color: "Primary Color"
   </dest>
   <voice>
     *: none
-    lcd_color: "Primary Colour"
+    lcd_color: "Primary Color"
   </voice>
 </phrase>
 <phrase>
@@ -9057,11 +9057,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Secondary Colour"
+    lcd_color: "Secondary Color"
   </dest>
   <voice>
     *: none
-    lcd_color: "Secondary Colour"
+    lcd_color: "Secondary Color"
   </voice>
 </phrase>
 <phrase>
@@ -9074,11 +9074,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Text Colour"
+    lcd_color: "Text Color"
   </dest>
   <voice>
     *: none
-    lcd_color: "Text Colour"
+    lcd_color: "Text Color"
   </voice>
 </phrase>
 <phrase>
@@ -9091,11 +9091,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Bar (Solid Colour)"
+    lcd_color: "Bar (Solid Color)"
   </dest>
   <voice>
     *: none
-    lcd_color: "Bar (Solid Colour)"
+    lcd_color: "Bar (Solid Color)"
   </voice>
 </phrase>
 <phrase>
@@ -9108,11 +9108,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Bar (Gradient Colour)"
+    lcd_color: "Bar (Gradient Color)"
   </dest>
   <voice>
     *: none
-    lcd_color: "Bar (Gradient Colour)"
+    lcd_color: "Bar (Gradient Color)"
   </voice>
 </phrase>
 <phrase>
@@ -9153,11 +9153,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Colours"
+    lcd_color: "Colors"
   </dest>
   <voice>
     *: none
-    lcd_color: "Colours"
+    lcd_color: "Colors"
   </voice>
 </phrase>
 <phrase>
@@ -9170,11 +9170,11 @@
   </source>
   <dest>
     *: none
-    lcd_color: "Line Selector Colours"
+    lcd_color: "Line Selector Colors"
   </dest>
   <voice>
     *: none
-    lcd_color: "Line Selector Colours"
+    lcd_color: "Line Selector Colors"
   </voice>
 </phrase>
 <phrase>
@@ -11474,10 +11474,10 @@
     *: "Reset Playlist Catalogue Directory"
   </source>
   <dest>
-    *: "Reset Playlist Catalogue Directory"
+    *: "Reset Playlist Catalog Directory"
   </dest>
   <voice>
-    *: "Reset Playlist Catalogue Directory"
+    *: "Reset Playlist Catalog Directory"
   </voice>
 </phrase>
 <phrase>
@@ -11603,10 +11603,10 @@
     *: "Line Separator Colour"
   </source>
   <dest>
-    *: "Line Separator Colour"
+    *: "Line Separator Color"
   </dest>
   <voice>
-    *: "Line Separator Colour"
+    *: "Line Separator Color"
   </voice>
 </phrase>
 <phrase>
@@ -14582,10 +14582,10 @@
     *: "Centre margin"
   </source>
   <dest>
-    *: "Centre margin"
+    *: "Center margin"
   </dest>
   <voice>
-    *: "Centre margin"
+    *: "Center margin"
   </voice>
 </phrase>
 <phrase>
@@ -16770,10 +16770,10 @@
     *: "Favourite artists"
   </source>
   <dest>
-    *: "Favourite artists"
+    *: "Favorite artists"
   </dest>
   <voice>
-    *: "Favourite artists"
+    *: "Favorite artists"
   </voice>
 </phrase>
 <phrase>
@@ -16784,10 +16784,10 @@
     *: "Favourite albums"
   </source>
   <dest>
-    *: "Favourite albums"
+    *: "Favorite albums"
   </dest>
   <voice>
-    *: "Favourite albums"
+    *: "Favorite albums"
   </voice>
 </phrase>
 <phrase>
@@ -16798,10 +16798,10 @@
     *: "Recent favourites"
   </source>
   <dest>
-    *: "Recent favourites"
+    *: "Recent favorites"
   </dest>
   <voice>
-    *: "Recent favourites"
+    *: "Recent favorites"
   </voice>
 </phrase>
 <phrase>
@@ -16812,10 +16812,10 @@
     *: "New favourites"
   </source>
   <dest>
-    *: "New favourites"
+    *: "New favorites"
   </dest>
   <voice>
-    *: "New favourites"
+    *: "New favorites"
   </voice>
 </phrase>
 <phrase>
@@ -16826,10 +16826,10 @@
     *: "Forgotten favourites"
   </source>
   <dest>
-    *: "Forgotten favourites"
+    *: "Forgotten favorites"
   </dest>
   <voice>
-    *: "Forgotten favourites"
+    *: "Forgotten favorites"
   </voice>
 </phrase>
 <phrase>

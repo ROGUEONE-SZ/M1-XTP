@@ -113,7 +113,7 @@ static void draw(const char *title, const char *text, int sel, int big)
 
     /* what the buttons do */
     d->set_foreground(muted);
-    static const char *hint[] = { "Centre adds   Play searches   Menu cancels",
+    static const char *hint[] = { "Center adds   Play searches   Menu cancels",
                                   "Back deletes   Forward adds a space" };
     for (int i = 0; i < 2; i++)
     {
