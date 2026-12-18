@@ -11,7 +11,7 @@ version is shown on the iPod in Settings > About and in `.rockbox/docs/M1-XTP-NO
 The themes are built by a separate generator:
 [M1-XTP-themes](https://github.com/ROGUEONE-SZ/M1-XTP-themes).
 
-## Licence
+## License
 
 GNU General Public License version 2 or later, the same as Rockbox: see `docs/COPYING`.
 Code Rockbox includes from other projects keeps its own licence: see `docs/LICENSES`.
