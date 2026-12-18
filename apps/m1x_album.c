@@ -25,6 +25,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
 #include "string-extra.h"
 #include "m1x_album.h"
 #include "playlist.h"
@@ -76,6 +78,28 @@ static void add_title(struct song *s, const char *title)
 }
 
 #ifdef HAVE_TAGCACHE
+/* The folder the album lives in: the song's folder, or the one above it when the
+ * song's folder is a disc of a set ("CD 2", "Disc2", "disk 1"). Ends in '/'. */
+static void album_folder(const char *path, char *out, size_t len)
+{
+    strlcpy(out, path, len);
+    char *slash = strrchr(out, '/');
+    if (!slash) { out[0] = '\0'; return; }
+    *slash = '\0';
+    const char *last = strrchr(out, '/');
+    last = last ? last + 1 : out;
+    bool disc = !strncasecmp(last, "cd", 2) || !strncasecmp(last, "disc", 4) || !strncasecmp(last, "disk", 4);
+    if (disc)
+    {
+        const char *n = last + (tolower((unsigned char)last[0]) == 'c' ? 2 : 4);
+        while (*n == ' ' || *n == '_' || *n == '-') n++;
+        disc = isdigit((unsigned char)*n);
+    }
+    if (disc && last != out)
+        out[last - out - 1] = '\0';
+    strlcat(out, "/", len);
+}
+
 static bool from_database(const char *path)
 {
     long album, albumartist, artist;
@@ -92,15 +116,34 @@ static bool from_database(const char *path)
     tagcache_search_finish(&tcs);
     if (!has_album)
         return false;
+    (void)albumartist; (void)artist;
+
+    /* the album: songs with this album name that share its album artist, or (no album
+     * artist) its artist, or that sit in its album folder. A soundtrack credits a
+     * different singer on every song; its folder keeps it together. Two bands' albums
+     * of the same name stay apart. */
+    char folder[MAX_PATH];
+    album_folder(path, folder, sizeof folder);
+    size_t flen = strlen(folder);
+    char mine[TITLE_LEN], theirs[TITLE_LEN];
+    if (!tagcache_find_index(&tcs, path))
+        return false;
+    if (!tagcache_retrieve(&tcs, tcs.idx_id, by_albumartist ? tag_albumartist : tag_artist, mine, sizeof mine))
+        mine[0] = '\0';
+    tagcache_search_finish(&tcs);
 
     if (!tagcache_search(&tcs, tag_filename))
         return false;
     tagcache_search_add_filter(&tcs, tag_album, album);
-    tagcache_search_add_filter(&tcs, by_albumartist ? tag_albumartist : tag_artist,
-                               by_albumartist ? albumartist : artist);
 
     while (nsongs < ALBUM_MAX && tagcache_get_next(&tcs, buf, sizeof buf))
     {
+        bool same = flen > 1 && !strncmp(buf, folder, flen);
+        if (!same && mine[0])
+            same = tagcache_retrieve(&tcs, tcs.idx_id, by_albumartist ? tag_albumartist : tag_artist,
+                                     theirs, sizeof theirs) && !strcmp(theirs, mine);
+        if (!same)
+            continue;
         struct song *s = &songs[nsongs++];
         strlcpy(s->path, buf, sizeof s->path);
         s->disc  = tagcache_get_numeric(&tcs, tag_discnumber);
