@@ -559,6 +559,7 @@ sub buildzip {
         if ($line =~ /([^,]*),(.*)/) {
             my ($plugin, $dir)=($1, $2);
             if($dir  eq 'games' and substr(${plugin}, 0, 4) eq "sgt-") {
+                next unless -e "$temp_dir/rocks/${plugin}.rock";   # M1-XTP doesn't build the puzzles
                 glob_mkdir("$temp_dir/rocks/$dir/sgt_puzzles");
                 move("$temp_dir/rocks/${plugin}.rock", "$temp_dir/rocks/$dir/sgt_puzzles/${plugin}.rock");
             }
